@@ -12,6 +12,10 @@ export * from './fields'
 export * from './shape'
 export * from './rich-inline'
 export * from './rich-text'
+/* Project layout models + the service catalog (bagel-bar spec §2.0–§2.3):
+   shared by the editor, both APIs and the site renderer. */
+export * from './service-catalog'
+export * from './project-layout'
 export {
   DEFAULT_VIDEO_HOSTS,
   PROJECT_INPUT_KEYS,

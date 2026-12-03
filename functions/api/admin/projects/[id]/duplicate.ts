@@ -18,7 +18,7 @@ import {
   projectImageRefs,
   rowToInput,
   uniqueSlug,
-  categorySlugsByProject,
+  serviceAssignmentsByProject,
 } from '../../_lib/projects'
 
 /*
@@ -46,30 +46,37 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
 
     await context.env.DB.prepare(
       `INSERT INTO projects
-         (id, slug, title, client_name, status, is_featured, position, published_at,
+         (id, slug, title, client_name, industry, year, status, is_featured, position,
+          published_at,
           card_image, hero_type, hero_image, hero_image_mobile, hero_video_url,
           hero_lead, hero_body, intro_html, feature_heading, feature_text, feature_image,
-          gallery, testimonial_quote, testimonial_author, testimonial_company,
+          sections_json, gallery, gallery_blocks_json, custom_tags_json,
+          testimonial_quote, testimonial_author, testimonial_company,
           related_mode, related_ids, seo_title, seo_description, og_image,
-          created_at, updated_at)
-       SELECT ?, ?, ?, client_name, 'draft', 0, ?, NULL,
+          layout_version, created_at, updated_at)
+       SELECT ?, ?, ?, client_name, industry, year, 'draft', 0, ?, NULL,
               card_image, hero_type, hero_image, hero_image_mobile, hero_video_url,
               hero_lead, hero_body, intro_html, feature_heading, feature_text, feature_image,
-              gallery, testimonial_quote, testimonial_author, testimonial_company,
+              sections_json, gallery, gallery_blocks_json, custom_tags_json,
+              testimonial_quote, testimonial_author, testimonial_company,
               related_mode, related_ids, seo_title, seo_description, og_image,
-              datetime('now'), datetime('now')
+              layout_version, datetime('now'), datetime('now')
          FROM projects WHERE id = ?`,
     )
       .bind(newProjectId, slug, `${row.title} (copy)`, (maxRow?.max_position ?? -1) + 1, id)
       .run()
 
-    const categories = (await categorySlugsByProject(context.env, [id])).get(id) ?? []
-    const input = rowToInput(row, categories)
+    const assignments = (await serviceAssignmentsByProject(context.env, [id])).get(id) ?? []
+    const input = rowToInput(row, assignments)
 
     const statements = [
+      // Copy the tag rows wholesale — including the primary flag and the
+      // chosen sub-services, so the copy sits on the same Services pages.
       context.env.DB.prepare(
-        `INSERT OR IGNORE INTO project_category_map (project_id, category_id)
-         SELECT ?, category_id FROM project_category_map WHERE project_id = ?`,
+        `INSERT OR IGNORE INTO project_category_map
+           (project_id, category_id, is_primary, sub_services_json)
+         SELECT ?, category_id, is_primary, sub_services_json
+           FROM project_category_map WHERE project_id = ?`,
       ).bind(newProjectId, id),
       ...mediaUsageStatements(context.env, newProjectId, projectImageRefs(input)),
     ]

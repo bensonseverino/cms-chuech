@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useApi } from '../hooks/useApi'
 import { useAuth } from '../providers/AuthProvider'
 import { useToast } from '../providers/ToastProvider'
-import { api, queryString } from '../api/client'
+import { api, errorMessage, queryString } from '../api/client'
 import type { ProjectView } from '../api/types'
 import { slugify } from '@marino/content-schema'
 import {
@@ -49,10 +49,24 @@ export default function Projects() {
     items: ProjectView[]
     categories: Category[]
   }>(path)
-  const [categories, setCategories] = useState<Category[]>([])
 
-  useEffect(() => {
-    if (data?.categories) { setCategories(data.categories) }
+  /*
+   * A project with no catalog service does not appear on any Services page —
+   * it can still publish (a legacy project tagged only with an off-catalog
+   * category must never be blocked, hard rule 1), so this is a nudge, not an
+   * error. Computed here rather than in the API so it costs no extra request.
+   */
+  const needsService = useMemo(
+    () => (data?.items ?? []).filter((item) => (item.services?.selected ?? []).length === 0),
+    [data],
+  )
+
+  const counts = useMemo(() => {
+    const items = data?.items ?? []
+    return {
+      published: items.filter((item) => item.status === 'published').length,
+      draft: items.filter((item) => item.status === 'draft').length,
+    }
   }, [data])
 
   const createProject = useCallback(async () => {
@@ -69,8 +83,8 @@ export default function Projects() {
       setNewTitle('')
       setNewSlug('')
       reload()
-    } catch (e: any) {
-      push({ title: e.message, tone: 'error' })
+    } catch (cause) {
+      push({ title: errorMessage(cause), tone: 'error' })
     } finally {
       setCreating(false)
     }
@@ -82,8 +96,8 @@ export default function Projects() {
         await api.post(`/api/admin/projects/${project.id}/duplicate`)
         push('Duplicated')
         reload()
-      } catch (e: any) {
-        push({ title: e.message, tone: 'error' })
+      } catch (cause) {
+        push({ title: errorMessage(cause), tone: 'error' })
       }
     },
     [push, reload],
@@ -97,7 +111,7 @@ export default function Projects() {
           push('Deleted')
           reload()
         })
-        .catch((e: any) => push({ title: e.message, tone: 'error' }))
+        .catch((cause: unknown) => push({ title: errorMessage(cause), tone: 'error' }))
     },
     [push, reload],
   )
@@ -108,8 +122,8 @@ export default function Projects() {
         await api.post(`/api/admin/projects/${project.id}/publish`)
         push('Published')
         reload()
-      } catch (e: any) {
-        push({ title: e.message, tone: 'error' })
+      } catch (cause) {
+        push({ title: errorMessage(cause), tone: 'error' })
       }
     },
     [push, reload],
@@ -121,8 +135,8 @@ export default function Projects() {
         await api.post(`/api/admin/projects/${project.id}/unpublish`)
         push('Unpublished')
         reload()
-      } catch (e: any) {
-        push({ title: e.message, tone: 'error' })
+      } catch (cause) {
+        push({ title: errorMessage(cause), tone: 'error' })
       }
     },
     [push, reload],
@@ -152,6 +166,30 @@ export default function Projects() {
             <Plus size={16} />
             New project
           </Button>
+          <Button
+            variant="outline"
+            onClick={async () => {
+              try {
+                const result = await api.post<{
+                  tagged: { slug: string; service: string }[]
+                  needsReview: { slug: string; tags: string[] }[]
+                }>('/api/admin/projects/backfill-services')
+                if (result.tagged.length === 0 && result.needsReview.length === 0) {
+                  push('Every project already has a primary service')
+                } else {
+                  push(
+                    `Set a primary service on ${result.tagged.length} project(s); ` +
+                      `${result.needsReview.length} still need a look`,
+                  )
+                }
+                reload()
+              } catch (cause) {
+                push({ title: errorMessage(cause), tone: 'error' })
+              }
+            }}
+          >
+            Set primary services
+          </Button>
           <Button size="sm" icon={Edit2} disabled>
             Bulk reorder
           </Button>
@@ -162,7 +200,7 @@ export default function Projects() {
         <SearchInput
           value={q}
           onChange={setQ}
-          placeholder="Search title, slug, category…"
+          placeholder="Search title, slug, service…"
           className="w-64"
         />
         <select
@@ -178,18 +216,36 @@ export default function Projects() {
         </select>
       </div>
 
-      {categories.length > 0 && (
+      {(data?.categories?.length ?? 0) > 0 && (
         <div className="flex flex-wrap gap-2">
-          {data?.items && data.items.filter((p: any) => p.status === 'published').length > 0 && (
-            <Badge tone="mint">
-              {data.items.filter((p: any) => p.status === 'published').length} published
-            </Badge>
-          )}
-          {data?.items && data.items.filter((p: any) => p.status === 'draft').length > 0 && (
-            <Badge tone="lavender">
-              {data.items.filter((p: any) => p.status === 'draft').length} drafts
-            </Badge>
-          )}
+          {counts.published > 0 && <Badge tone="mint">{counts.published} published</Badge>}
+          {counts.draft > 0 && <Badge tone="lavender">{counts.draft} drafts</Badge>}
+        </div>
+      )}
+
+      {!loading && needsService.length > 0 && (
+        <div className="rounded-card-lg border border-lavender/60 bg-lavender/10 px-4 py-3">
+          <p className="text-[13px] font-semibold text-obsidian">
+            Needs a service — {needsService.length}{' '}
+            {needsService.length === 1 ? 'project' : 'projects'}{' '}
+            {needsService.length === 1 ? 'is' : 'are'} not on any Services page yet
+          </p>
+          <p className="mt-0.5 text-xs text-obsidian/50">
+            They still publish as they are; open one to pick the service it was delivered under.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {needsService.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigate(`/projects/${item.id}`)}
+                className="rounded-full border border-obsidian/15 bg-white px-2.5 py-1 text-xs font-medium text-obsidian transition-colors hover:bg-fog"
+                title={`Tag ${item.title || item.slug} with a service`}
+              >
+                {item.title || `/${item.slug}`}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -207,7 +263,7 @@ export default function Projects() {
                 Slug
               </th>
               <th className="text-left text-[13px] font-semibold text-obsidian/60">
-                Categories
+                Services
               </th>
               <th className="text-left text-[13px] font-semibold text-obsidian/60">
                 Featured
@@ -241,7 +297,7 @@ export default function Projects() {
                     </td>
                   </tr>
                 ))
-              : data?.items.map((item: any) => (
+              : data?.items.map((item) => (
                   <tr key={item.id} className="hover:bg-fog/40">
                     <td className="py-3">
                       <Badge
@@ -271,7 +327,7 @@ export default function Projects() {
                     <td className="py-3">
                       {item.categories.length > 0 ? (
                         <div className="flex flex-wrap gap-1">
-                          {item.categories.map((c: any) => (
+                          {item.categories.map((c) => (
                             <Badge key={c.id} tone="lavender">{c.label}</Badge>
                           ))}
                         </div>
@@ -339,7 +395,7 @@ export default function Projects() {
                               <ArrowRight size={12} className="-ml-1" />
                             </a>
                             <a
-                              href={`${siteOrigin}/work/${encodeURIComponent(item.slug)}`}
+                              href={`${siteOrigin}/work/${encodeURIComponent(item.slug ?? '')}`}
                               target="_blank"
                               rel="noreferrer"
                               className="flex h-9 w-9 items-center justify-center rounded-full text-obsidian/45 transition-colors hover:bg-fog hover:text-obsidian"

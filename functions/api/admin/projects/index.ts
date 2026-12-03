@@ -8,11 +8,18 @@ import {
   type Env,
   type PagesFunction,
 } from '@marino/api-kit'
-import { PROJECT_INPUT_KEYS, PROJECT_LIMITS, slugify } from '@marino/content-schema'
+import {
+  PROJECT_INPUT_KEYS,
+  PROJECT_LIMITS,
+  emptyProject,
+  slugify,
+  type ProjectInput,
+} from '@marino/content-schema'
 import { actorOf, currentUser } from '../_lib/db'
 import { isObject, readJsonBody, run } from '../_lib/http'
 import { mediaMapFor } from '../_lib/media'
 import {
+  categoryMapStatements,
   categoryRowsForSlugs,
   listCategoryRows,
   listProjects,
@@ -77,13 +84,12 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
       return error('unprocessable', 'Some fields need attention', { fields: validation.fields })
     }
 
-    const input = validation.input
     const id = newId()
 
-    const reviewError = await reviewIdError(context.env, input.reviewId)
+    const reviewError = await reviewIdError(context.env, validation.input.reviewId)
     if (reviewError) return reviewError
 
-    const categories = await categoryRowsForSlugs(context.env, input.categories ?? [])
+    const categories = await categoryRowsForSlugs(context.env, validation.input.categories ?? [])
     if (!categories) {
       return error('unprocessable', 'Some fields need attention', {
         fields: [{ path: 'categories', message: 'Choose from the existing categories' }],
@@ -96,29 +102,38 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
 
     const slug = await uniqueSlug(
       context.env,
-      input.slug || slugify(input.title ?? '') || 'project',
+      validation.input.slug || slugify(validation.input.title ?? '') || 'project',
     )
     const position =
-      typeof input.position === 'number' ? input.position : (maxRow?.max_position ?? -1) + 1
-    const stored = { ...input, slug, position }
+      typeof validation.input.position === 'number'
+        ? validation.input.position
+        : (maxRow?.max_position ?? -1) + 1
+
+    // A new project starts from the empty draft — two blank story panels, the
+    // current year, no services yet — with whatever the client sent on top
+    // (§4.1, §4.5). `position` and `slug` are computed above, not defaulted.
+    const stored: ProjectInput = { ...emptyProject(), ...validation.input, slug, position }
 
     try {
       await context.env.DB.prepare(
         `INSERT INTO projects
-           (id, slug, title, client_name, status, is_featured, position,
+           (id, slug, title, client_name, industry, year, status, is_featured, position,
             card_image, hero_type, hero_image, hero_image_mobile, hero_video_url,
             hero_lead, hero_body, intro_html, feature_heading, feature_text,
-            feature_image, gallery, review_id, testimonial_quote, testimonial_author,
+            feature_image, sections_json, gallery, gallery_blocks_json, custom_tags_json,
+            review_id, testimonial_quote, testimonial_author,
             testimonial_company, related_mode, related_ids, seo_title,
-            seo_description, og_image, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                 datetime('now'), datetime('now'))`,
+            seo_description, og_image, layout_version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                 ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, datetime('now'), datetime('now'))`,
       )
         .bind(
           id,
           slug,
           stored.title ?? '',
           stored.clientName ?? null,
+          stored.industry || null,
+          typeof stored.year === 'number' ? stored.year : null,
           stored.isFeatured ? 1 : 0,
           position,
           stored.cardImage ? JSON.stringify(stored.cardImage) : null,
@@ -132,7 +147,10 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
           stored.featureHeading ?? null,
           stored.featureText ?? null,
           stored.featureImage ? JSON.stringify(stored.featureImage) : null,
+          JSON.stringify(stored.sections ?? []),
           JSON.stringify(stored.gallery ?? []),
+          JSON.stringify(stored.galleryBlocks ?? []),
+          JSON.stringify(stored.customTags ?? []),
           stored.reviewId ?? null,
           stored.testimonialQuote ?? null,
           stored.testimonialAuthor ?? null,
@@ -150,11 +168,7 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
     }
 
     const statements = [
-      ...categories.map((category) =>
-        context.env.DB.prepare(
-          `INSERT OR IGNORE INTO project_category_map (project_id, category_id) VALUES (?, ?)`,
-        ).bind(id, category.id),
-      ),
+      ...categoryMapStatements(context.env, id, categories, stored.services),
       ...mediaUsageStatements(context.env, id, projectImageRefs(stored)),
     ]
     if (statements.length > 0) await context.env.DB.batch(statements)

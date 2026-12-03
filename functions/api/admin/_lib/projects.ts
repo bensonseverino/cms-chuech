@@ -1,5 +1,6 @@
 import {
   PROJECT_LIMITS,
+  normalizeProjectContent,
   projectPublishChecklist,
   projectPublishErrors,
   projectSchema,
@@ -8,6 +9,7 @@ import {
   type ImageRef,
   type ProjectInput,
   type PublishChecklistItem,
+  type ServiceAssignment,
 } from '@marino/content-schema'
 import { collectImageRefs, type Env } from '@marino/api-kit'
 
@@ -15,10 +17,14 @@ import { collectImageRefs, type Env } from '@marino/api-kit'
  * Admin data access for case studies.
  *
  * Projects are their own table (not entries): the page has eight sections, an
- * ordered gallery, categories and related-project selection. This module is the
+ * ordered gallery, services and related-project selection. This module is the
  * single place that knows the row shape, the JSON columns and the two side
  * tables that must stay in step with a save (`project_category_map` and
  * `media_usage`).
+ *
+ * Reading a row always goes through `normalizeProjectContent` — the one legacy
+ * adapter — so the editor, the publish gate and the public site all see the
+ * same v2 shape whether the row predates the bagel-bar format or not.
  */
 
 // --- Rows --------------------------------------------------------------------
@@ -28,6 +34,8 @@ export const PROJECT_COLUMNS = [
   'slug',
   'title',
   'client_name',
+  'industry',
+  'year',
   'status',
   'is_featured',
   'position',
@@ -43,7 +51,10 @@ export const PROJECT_COLUMNS = [
   'feature_heading',
   'feature_text',
   'feature_image',
+  'sections_json',
   'gallery',
+  'gallery_blocks_json',
+  'custom_tags_json',
   'review_id',
   'testimonial_quote',
   'testimonial_author',
@@ -53,6 +64,7 @@ export const PROJECT_COLUMNS = [
   'seo_title',
   'seo_description',
   'og_image',
+  'layout_version',
   'created_at',
   'updated_at',
 ].join(', ')
@@ -62,6 +74,8 @@ export type ProjectRow = {
   slug: string
   title: string
   client_name: string | null
+  industry: string | null
+  year: number | null
   status: string
   is_featured: number
   position: number
@@ -77,7 +91,10 @@ export type ProjectRow = {
   feature_heading: string | null
   feature_text: string | null
   feature_image: string | null
+  sections_json: string
   gallery: string
+  gallery_blocks_json: string
+  custom_tags_json: string
   review_id: string | null
   testimonial_quote: string | null
   testimonial_author: string | null
@@ -87,6 +104,7 @@ export type ProjectRow = {
   seo_title: string | null
   seo_description: string | null
   og_image: string | null
+  layout_version: number
   created_at: string
   updated_at: string
 }
@@ -114,6 +132,12 @@ export type ProjectView = Omit<ProjectInput, 'categories'> & {
   status: string
   publishedAt: string | null
   categories: CategoryView[]
+  /**
+   * The stored format: 1 = built from the legacy columns, 2 = read from the
+   * bagel-bar JSON columns. The editor uses it for the one-time "this project
+   * uses the old layout" banner; nothing else needs it.
+   */
+  layoutVersion: 1 | 2
   checklist: PublishChecklistItem[]
   createdAt: string
   updatedAt: string
@@ -192,11 +216,30 @@ export function imageColumn(ref: ImageRef | undefined | null): string | null {
 
 // --- Row ↔ input -------------------------------------------------------------
 
-export function rowToInput(row: ProjectRow, categorySlugs: string[] = []): ProjectInput {
+/**
+ * A stored row → the editor payload, via THE legacy adapter (§2.3).
+ *
+ * `assignments` are the project's `project_category_map` rows; they feed both
+ * `categories` (every tag, kept verbatim so nothing an owner tagged is lost)
+ * and `services` (the catalog view of the same rows). A v1 row arrives already
+ * converted, so the editor opens it exactly as the public page will render it.
+ */
+export function rowToInput(
+  row: ProjectRow,
+  assignments: readonly ServiceAssignment[] = [],
+): ProjectInput {
+  const content = normalizeProjectContent(row, assignments)
+
   const input: ProjectInput = {
     title: row.title,
     slug: row.slug,
-    categories: categorySlugs,
+    categories: assignments.map((assignment) => assignment.slug),
+    industry: content.industry,
+    ...(content.year !== null ? { year: content.year } : {}),
+    services: content.services,
+    customTags: content.customTags,
+    sections: content.sections,
+    galleryBlocks: content.galleryBlocks,
     isFeatured: row.is_featured === 1,
     position: row.position,
     heroType: row.hero_type === 'video' ? 'video' : 'image',
@@ -232,6 +275,26 @@ export function rowToInput(row: ProjectRow, categorySlugs: string[] = []): Proje
   return input
 }
 
+/**
+ * Columns the new editor has no inputs for. `sections`/`galleryBlocks`
+ * replaced them on read, but they are what a v1 row is still derived from, so
+ * a save that does not mention them must leave them exactly as they were —
+ * hard rule 1: nothing an owner already entered disappears.
+ */
+export function preserveLegacyColumns(input: ProjectInput, row: ProjectRow): ProjectInput {
+  const merged: ProjectInput = { ...input }
+  if (input.introHtml === undefined && row.intro_html) merged.introHtml = row.intro_html
+  if (input.featureHeading === undefined && row.feature_heading) {
+    merged.featureHeading = row.feature_heading
+  }
+  if (input.featureText === undefined && row.feature_text) merged.featureText = row.feature_text
+  if (input.featureImage === undefined) {
+    const featureImage = parseImageRef(row.feature_image)
+    if (featureImage) merged.featureImage = featureImage
+  }
+  return merged
+}
+
 // --- Reads -------------------------------------------------------------------
 
 export async function loadProjectRow(env: Env, id: string): Promise<ProjectRow | null> {
@@ -248,28 +311,42 @@ export async function listCategoryRows(env: Env): Promise<CategoryRow[]> {
   return results ?? []
 }
 
-/** Category slugs for many projects, in one query. */
-export async function categorySlugsByProject(
+/**
+ * The `project_category_map` rows for many projects, in one query and in
+ * category position order — the order the read-side primary fallback uses.
+ */
+export async function serviceAssignmentsByProject(
   env: Env,
   projectIds: readonly string[],
-): Promise<Map<string, string[]>> {
-  const map = new Map<string, string[]>()
+): Promise<Map<string, ServiceAssignment[]>> {
+  const map = new Map<string, ServiceAssignment[]>()
   if (projectIds.length === 0) return map
 
   const placeholders = projectIds.map(() => '?').join(',')
   const { results } = await env.DB.prepare(
-    `SELECT m.project_id, c.slug
+    `SELECT m.project_id, c.slug, c.label, m.is_primary, m.sub_services_json
        FROM project_category_map m
        JOIN project_categories c ON c.id = m.category_id
       WHERE m.project_id IN (${placeholders})
       ORDER BY c.position ASC, c.label ASC`,
   )
     .bind(...projectIds)
-    .all<{ project_id: string; slug: string }>()
+    .all<{
+      project_id: string
+      slug: string
+      label: string
+      is_primary: number
+      sub_services_json: string
+    }>()
 
   for (const row of results ?? []) {
     const list = map.get(row.project_id) ?? []
-    list.push(row.slug)
+    list.push({
+      slug: row.slug,
+      label: row.label,
+      isPrimary: row.is_primary === 1,
+      subServices: parseStringArray(row.sub_services_json),
+    })
     map.set(row.project_id, list)
   }
   return map
@@ -322,9 +399,9 @@ export async function projectViews(
 ): Promise<ProjectView[]> {
   if (rows.length === 0) return []
 
-  const [categories, slugMap] = await Promise.all([
+  const [categories, assignmentsByProject] = await Promise.all([
     listCategoryRows(env),
-    categorySlugsByProject(
+    serviceAssignmentsByProject(
       env,
       rows.map((row) => row.id),
     ),
@@ -333,10 +410,10 @@ export async function projectViews(
   const bySlug = new Map(categories.map((category) => [category.slug, category]))
 
   return rows.map((row) => {
-    const slugs = slugMap.get(row.id) ?? []
+    const assignments = assignmentsByProject.get(row.id) ?? []
     const selected: CategoryView[] = []
-    for (const slug of slugs) {
-      const category = bySlug.get(slug)
+    for (const assignment of assignments) {
+      const category = bySlug.get(assignment.slug)
       if (category) {
         selected.push({
           id: category.id,
@@ -347,13 +424,14 @@ export async function projectViews(
       }
     }
 
-    const input = rowToInput(row, slugs)
+    const input = rowToInput(row, assignments)
     return {
       ...input,
       id: row.id,
       status: row.status,
       publishedAt: row.published_at,
       categories: selected,
+      layoutVersion: row.layout_version === 2 ? 2 : 1,
       checklist: projectPublishChecklist(input),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -375,7 +453,7 @@ export type ValidationOutcome =
   | { ok: false; fields: { path: string; message: string }[] }
 
 /**
- * Validate a draft-level payload, sanitise the intro HTML and enforce the
+ * Validate a draft-level payload, sanitise the HTML it stores and enforce the
  * video-host rule. Drafts stay permissive; publish requirements are separate.
  */
 export function validateProjectPayload(raw: unknown, env: Env): ValidationOutcome {
@@ -395,6 +473,32 @@ export function validateProjectPayload(raw: unknown, env: Env): ValidationOutcom
     ...(typeof parsed.data.introHtml === 'string'
       ? { introHtml: sanitizeIntroHtml(parsed.data.introHtml) }
       : {}),
+    // Story bodies are HTML too, so they get the same allow-list (§1.3).
+    ...(parsed.data.sections
+      ? {
+          sections: parsed.data.sections.map((section) => ({
+            ...section,
+            body: sanitizeIntroHtml(section.body),
+          })),
+        }
+      : {}),
+  }
+
+  // The picker refines the tag list, it never replaces it: anything selected
+  // is tagged. So a client that sends only `services` still tags the project
+  // instead of silently untagging it, and an off-catalog tag already in
+  // `categories` (the seeded `video` row) survives alongside it.
+  const selected = input.services?.selected ?? []
+  if (selected.length > 0) {
+    const seen = new Set(input.categories ?? [])
+    const categories = [...(input.categories ?? [])]
+    for (const slug of selected) {
+      if (!seen.has(slug)) {
+        categories.push(slug)
+        seen.add(slug)
+      }
+    }
+    input.categories = categories
   }
 
   if (input.heroType === 'video' && input.heroVideoUrl) {
@@ -412,7 +516,7 @@ export function allowedVideoHosts(env: Env): string[] {
     .filter(Boolean)
 }
 
-/** The publish gate, including the "category must still exist" rule. */
+/** The publish gate, including "the category/service must still exist". */
 export function publishBlockers(
   input: ProjectInput,
   categories: readonly CategoryView[],
@@ -422,22 +526,47 @@ export function publishBlockers(
     message: error.message,
   }))
 
-  if ((input.categories ?? []).length > 0) {
-    const known = new Set(categories.map((category) => category.slug))
-    const unknown = (input.categories ?? []).filter((slug) => !known.has(slug))
-    if (unknown.length > 0) {
-      errors.push({ path: 'categories', message: `Unknown category: ${unknown.join(', ')}` })
-    }
+  const known = new Set(categories.map((category) => category.slug))
+
+  const unknown = (input.categories ?? []).filter((slug) => !known.has(slug))
+  if (unknown.length > 0) {
+    errors.push({ path: 'categories', message: `Unknown category: ${unknown.join(', ')}` })
+  }
+
+  const unknownService = (input.services?.selected ?? []).filter((slug) => !known.has(slug))
+  if (unknownService.length > 0) {
+    errors.push({
+      path: 'services.selected',
+      message: `Unknown service: ${unknownService.join(', ')}`,
+    })
   }
 
   return errors
 }
 
+/**
+ * Checklist keys for the paths `publishBlockers` adds on top of the shared
+ * gate, so a server-only rule still greys out the row it belongs to instead
+ * of leaving a green tick next to a blocked publish.
+ */
+const BLOCKER_ITEM_KEYS: Record<string, string> = {
+  categories: 'services',
+  'services.selected': 'serviceCatalog',
+  'services.subServices': 'subServices',
+}
+
 export function publishBlockerItems(input: ProjectInput, categories: readonly CategoryView[]) {
-  const blockers = new Set(publishBlockers(input, categories).map((error) => error.path))
+  const blockedKeys = new Set(
+    publishBlockers(input, categories).flatMap((error) => {
+      const key = BLOCKER_ITEM_KEYS[error.path] ?? error.path
+      // `heroImage.alt` → `heroImageAlt`, `featureImage.alt` → `featureImageAlt`.
+      return [key, key.replace(/\.alt$/, 'Alt')]
+    }),
+  )
+
   return projectPublishChecklist(input).map((item) => ({
     ...item,
-    ok: item.ok && !blockers.has(item.key) && !blockers.has(item.key.replace('Alt', '.alt')),
+    ok: item.ok && !blockedKeys.has(item.key),
   }))
 }
 
@@ -472,8 +601,54 @@ export function projectImageRefs(input: ProjectInput): ImageRef[] {
     heroImageMobile: input.heroImageMobile,
     featureImage: input.featureImage,
     gallery: input.gallery ?? [],
+    galleryBlocks: input.galleryBlocks ?? [],
     ogImage: input.ogImage,
   })
+}
+
+/**
+ * The `gallery` column for a save: the flat mirror of the blocks, so any
+ * reader that predates the format (and the media-usage diff) still sees every
+ * image. A payload with no blocks keeps the list it was given.
+ */
+export function mirroredGallery(input: ProjectInput): ImageRef[] | undefined {
+  if (input.galleryBlocks === undefined) return input.gallery
+  return input.galleryBlocks.flatMap((block) => block.items)
+}
+
+/**
+ * The `project_category_map` rows a save writes: delete then insert, one row
+ * per tag, carrying the primary flag and the chosen sub-services. Always a
+ * full rebuild so untagging a service really removes it.
+ */
+export function categoryMapStatements(
+  env: Env,
+  projectId: string,
+  categories: readonly CategoryRow[],
+  // Typed off the schema rather than `ServiceSlug`: a stored slug can predate
+  // the catalog (or the catalog can shrink), and the write must still record
+  // what the editor was shown instead of refusing it.
+  services: ProjectInput['services'],
+) {
+  const selected = new Set(services?.selected ?? [])
+  const statements = [
+    env.DB.prepare(`DELETE FROM project_category_map WHERE project_id = ?`).bind(projectId),
+  ]
+
+  for (const category of categories) {
+    const isPrimary =
+      services?.primary === category.slug && selected.has(category.slug) ? 1 : 0
+    const subServices = services?.subServices?.[category.slug] ?? []
+    statements.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO project_category_map
+           (project_id, category_id, is_primary, sub_services_json)
+         VALUES (?, ?, ?, ?)`,
+      ).bind(projectId, category.id, isPrimary, JSON.stringify(subServices)),
+    )
+  }
+
+  return statements
 }
 
 export function imageRefsColumn(refs: readonly ImageRef[] | undefined): string {
@@ -508,6 +683,11 @@ export function mediaUsageStatements(env: Env, entityId: string, refs: readonly 
 /**
  * The statements a save runs as one transaction: slug history, category map,
  * media usage and the project row itself.
+ *
+ * A save always writes `layout_version = 2`: the payload was normalised on
+ * the way out of the row (via `rowToInput`), so what is stored is exactly
+ * what was shown — that is the moment a legacy project becomes bagel-bar
+ * format (§2.3).
  */
 export function projectSaveStatements(
   env: Env,
@@ -519,7 +699,8 @@ export function projectSaveStatements(
   },
 ) {
   const { id, input, categories } = options
-  const slug = input.slug ?? options.currentSlug
+  // An empty slug means "leave it alone", not "blank the URL".
+  const slug = input.slug || options.currentSlug
   const statements = []
 
   if (options.currentSlug !== slug) {
@@ -533,25 +714,20 @@ export function projectSaveStatements(
     statements.push(env.DB.prepare('DELETE FROM project_slug_history WHERE slug = ?').bind(slug))
   }
 
-  statements.push(env.DB.prepare(`DELETE FROM project_category_map WHERE project_id = ?`).bind(id))
-  for (const category of categories) {
-    statements.push(
-      env.DB.prepare(
-        `INSERT OR IGNORE INTO project_category_map (project_id, category_id) VALUES (?, ?)`,
-      ).bind(id, category.id),
-    )
-  }
-
+  statements.push(...categoryMapStatements(env, id, categories, input.services))
   statements.push(...mediaUsageStatements(env, id, projectImageRefs(input)))
 
   statements.push(
     env.DB.prepare(
       `UPDATE projects SET
-         slug = ?, title = ?, client_name = ?, is_featured = ?,
+         slug = ?, title = ?, client_name = ?, industry = ?, year = ?,
+         is_featured = ?,
          position = COALESCE(?, position),
          card_image = ?, hero_type = ?, hero_image = ?, hero_image_mobile = ?,
          hero_video_url = ?, hero_lead = ?, hero_body = ?, intro_html = ?,
-         feature_heading = ?, feature_text = ?, feature_image = ?, gallery = ?,
+         feature_heading = ?, feature_text = ?, feature_image = ?,
+         sections_json = ?, gallery = ?, gallery_blocks_json = ?,
+         custom_tags_json = ?, layout_version = 2,
          review_id = ?, testimonial_quote = ?, testimonial_author = ?, testimonial_company = ?,
          related_mode = ?, related_ids = ?, seo_title = ?, seo_description = ?,
          og_image = ?, updated_at = datetime('now')
@@ -560,6 +736,8 @@ export function projectSaveStatements(
       slug,
       input.title ?? '',
       input.clientName ?? null,
+      input.industry || null,
+      typeof input.year === 'number' ? input.year : null,
       input.isFeatured ? 1 : 0,
       typeof input.position === 'number' ? input.position : null,
       imageColumn(input.cardImage),
@@ -573,7 +751,10 @@ export function projectSaveStatements(
       input.featureHeading ?? null,
       input.featureText ?? null,
       imageColumn(input.featureImage),
-      imageRefsColumn(input.gallery),
+      JSON.stringify(input.sections ?? []),
+      imageRefsColumn(mirroredGallery(input)),
+      JSON.stringify(input.galleryBlocks ?? []),
+      JSON.stringify(input.customTags ?? []),
       input.reviewId ?? null,
       input.testimonialQuote ?? null,
       input.testimonialAuthor ?? null,

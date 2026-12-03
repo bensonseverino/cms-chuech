@@ -72,11 +72,41 @@ export type ImageRef = {
   focalY?: number
 }
 
+/** One story panel of the bagel-bar format (spec §2.1). */
+export type StorySection = {
+  id: string
+  heading: string
+  /** Sanitised HTML — the same allow-list as `introHtml`. */
+  body: string
+}
+
+/** One gallery block: a layout, a ratio and the images it holds. */
+export type GalleryBlock = {
+  id: string
+  /** The shared layout/ratio ids — the same unions the renderer switches on. */
+  layout: import('@marino/content-schema').GalleryLayout
+  ratio: import('@marino/content-schema').GalleryRatio
+  items: ImageRef[]
+}
+
+/** The service assignment the picker edits (spec §4.2). */
+export type ProjectServices = {
+  primary?: string
+  selected: string[]
+  subServices: Record<string, string[]>
+}
+
 export type ProjectInput = {
   title?: string
   slug?: string
   clientName?: string
+  /** "Food & Beverage" — the industry label shown on the page. */
+  industry?: string
+  /** Publication year; the read side falls back to `created_at`. */
+  year?: number
   categories?: string[]
+  services?: ProjectServices
+  customTags?: string[]
   isFeatured?: boolean
   position?: number
   cardImage?: ImageRef
@@ -90,7 +120,9 @@ export type ProjectInput = {
   featureHeading?: string
   featureText?: string
   featureImage?: ImageRef
+  sections?: StorySection[]
   gallery?: ImageRef[]
+  galleryBlocks?: GalleryBlock[]
   reviewId?: string | null
   testimonialQuote?: string
   testimonialAuthor?: string
@@ -107,13 +139,18 @@ export type PublishChecklistItem = {
   label: string
   ok: boolean
   warning?: boolean
+  /** Field-level wording when a key can fail for more than one reason. */
+  message?: string
 }
 
-export type ProjectView = ProjectInput & {
+export type ProjectView = Omit<ProjectInput, 'categories'> & {
   id: string
   status: string
   publishedAt: string | null
+  /** The join-table rows, not the slugs the save payload sends. */
   categories: ProjectCategory[]
+  /** 1 = legacy columns, 2 = bagel-bar JSON columns. */
+  layoutVersion: 1 | 2
   checklist: PublishChecklistItem[]
   createdAt: string
   updatedAt: string

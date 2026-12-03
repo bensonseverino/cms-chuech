@@ -15,6 +15,7 @@ import {
   categoryRowsForSlugs,
   loadProjectRow,
   loadProjectView,
+  preserveLegacyColumns,
   projectSaveStatements,
   validateProjectPayload,
 } from '../_lib/projects'
@@ -65,7 +66,10 @@ export const onRequestPut: PagesFunction<Env> = (context) =>
     if (!validation.ok) {
       return error('unprocessable', 'Some fields need attention', { fields: validation.fields })
     }
-    const input = validation.input
+    // The editor has no inputs for `introHtml`/`feature*` (they are replaced by
+    // story panels), so a payload that omits them keeps what the row already
+    // holds instead of blanking fields an owner once entered (hard rule 1).
+    const input = preserveLegacyColumns(validation.input, row)
 
     const reviewError = await reviewIdError(context.env, input.reviewId)
     if (reviewError) return reviewError
@@ -77,7 +81,8 @@ export const onRequestPut: PagesFunction<Env> = (context) =>
       })
     }
 
-    const nextSlug = input.slug ?? row.slug
+    // An empty slug means "leave it alone", not "blank the URL".
+    const nextSlug = input.slug || row.slug
     if (nextSlug !== row.slug) {
       const clash = await context.env.DB.prepare('SELECT id FROM projects WHERE slug = ? AND id != ?')
         .bind(nextSlug, id)

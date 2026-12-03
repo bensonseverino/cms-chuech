@@ -1,7 +1,24 @@
 import type { Env } from './types'
+import {
+  projectServices,
+  tagPills,
+  normalizeProjectContent,
+  projectYear,
+  legacySections,
+  legacyGalleryBlocks,
+  galleryLayout,
+  blockAspectRatio,
+  autoArrangeLayouts,
+  type GalleryItem,
+  type GalleryBlock,
+  type StorySection,
+  type ProjectServices,
+  type ServiceAssignment,
+} from './project-layout'
+import { isServiceSlug, type ServiceSlug } from './service-catalog'
 
 /*
- * Public case-study reads (cms-projects-spec.md §3, §5.1, §5.2, §6).
+ * Public case-study reads (cms-projects-spec.md §3, §5.1, §5.2, §6 + bagel-bar §2).
  *
  * The projects table is written by the admin CMS (functions/api/admin/_lib/
  * projects.ts over there); this module is the read side the live site serves:
@@ -13,7 +30,7 @@ import type { Env } from './types'
  * stays dependency-free. The two must not drift.
  */
 
-// --- Rows (migration 0004) ----------------------------------------------------
+// --- Rows (migration 0004 + 0007) ----------------------------------------------
 
 export type ProjectRow = {
   id: string
@@ -46,6 +63,13 @@ export type ProjectRow = {
   /** forms-reviews spec §9: the review row that replaces the inline columns. */
   review_id: string | null
   created_at: string | null
+  // Bagel-bar v2 columns (0007):
+  layout_version: number | null
+  industry: string | null
+  year: number | null
+  custom_tags_json: string | null
+  sections_json: string | null
+  gallery_blocks_json: string | null
 }
 
 export type ImageRef = {
@@ -234,6 +258,39 @@ async function resolveRefs(
   })
 }
 
+// --- Service assignments -----------------------------------------------------------
+
+/** A raw `project_category_map` join row as D1 returns it (snake_case). */
+type AssignmentRow = {
+  slug: string
+  is_primary: number
+  sub_services_json: string | null
+}
+
+/** D1 row → the adapter's `ServiceAssignment` (camelCase, parsed sub-services). */
+function toAssignments(rows: readonly AssignmentRow[]): ServiceAssignment[] {
+  return rows.map((row) => {
+    let subServices: string[] = []
+    try {
+      const parsed = JSON.parse(row.sub_services_json ?? '[]') as unknown
+      if (Array.isArray(parsed)) subServices = parsed.filter((name): name is string => typeof name === 'string')
+    } catch {
+      /* bad JSON degrades to "no sub-services" — never throws (spec §2.3) */
+    }
+    return {
+      slug: row.slug,
+      isPrimary: row.is_primary === 1,
+      subServices,
+    }
+  })
+}
+
+const ASSIGNMENT_COLUMNS = `SELECT c.slug, m.is_primary, m.sub_services_json
+   FROM project_category_map m
+   JOIN project_categories c ON c.id = m.category_id
+  WHERE m.project_id = ?
+  ORDER BY c.position ASC, c.label ASC`
+
 // --- Categories -------------------------------------------------------------------
 
 export type CategoryRow = { slug: string; label: string; position: number }
@@ -379,9 +436,64 @@ export async function listPublishedCards(env: Env, options: ListOptions): Promis
   }
 }
 
+// --- Service filter -----------------------------------------------------------------
+
+/** Published cards filtered by a catalog service slug (the `?service=` alias). */
+export async function findByService(
+  env: Env,
+  serviceSlug: ServiceSlug,
+  options: { limit: number; offset: number },
+): Promise<ListResult> {
+  if (!isServiceSlug(serviceSlug)) {
+    return { cards: [], nextCursor: null, total: 0 }
+  }
+
+  const { results } = await env.DB.prepare(
+    `SELECT ${LIST_COLUMNS} FROM projects p
+       WHERE p.status = 'published'
+         AND EXISTS (SELECT 1 FROM project_category_map m
+                     JOIN project_categories c ON c.id = m.category_id
+                    WHERE m.project_id = p.id AND c.slug = ?)
+     ORDER BY p.position ASC, p.published_at DESC, p.id ASC
+     LIMIT ? OFFSET ?`,
+  )
+    .bind(serviceSlug, options.limit, options.offset)
+    .all<ProjectRow>()
+
+  const rows = results ?? []
+  const categories = await categoriesByProject(env, rows.map((row) => row.id))
+  const cards = await cardsForRows(env, rows, categories)
+
+  const countRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS count FROM projects p
+       WHERE p.status = 'published'
+         AND EXISTS (SELECT 1 FROM project_category_map m
+                     JOIN project_categories c ON c.id = m.category_id
+                    WHERE m.project_id = p.id AND c.slug = ?)`,
+  )
+    .bind(serviceSlug)
+    .first<{ count: number }>()
+  const total = countRow?.count ?? 0
+
+  const nextOffset = options.offset + rows.length
+  return {
+    cards,
+    nextCursor: rows.length < options.limit || nextOffset >= total ? null : nextOffset,
+    total,
+  }
+}
+
 // --- Detail --------------------------------------------------------------------------
 
 export type ProjectDetail = ProjectCard & {
+  /** The bagel-bar v2 normalized content (spec §2.1). */
+  layoutVersion: 1 | 2
+  industry: string
+  year: number | null
+  services: ProjectServices
+  customTags: string[]
+  sections: StorySection[]
+  galleryBlocks: GalleryBlock[]
   hero: {
     type: 'image' | 'video'
     image: ImageAsset
@@ -420,9 +532,9 @@ export async function slugRedirect(env: Env, slug: string): Promise<string | nul
 }
 
 /**
- * Related projects (cms-projects-spec.md §5.2): manual mode takes the chosen
- * published projects in the chosen order; auto mode takes other published
- * projects sharing the most categories, newest first, max 8.
+ * Related projects (bagel-bar spec §5.2): manual mode takes the chosen
+ * published projects in the chosen order; auto mode prefers projects sharing
+ * the PRIMARY service, then falls back to shared-category ranking, max 8.
  */
 async function resolveRelated(env: Env, row: ProjectRow): Promise<ProjectCard[]> {
   const relatedIds = parseStringArray(row.related_ids).filter((id) => id !== row.id)
@@ -432,38 +544,81 @@ async function resolveRelated(env: Env, row: ProjectRow): Promise<ProjectCard[]>
     const placeholders = relatedIds.map(() => '?').join(',')
     const { results } = await env.DB.prepare(
       `SELECT * FROM projects
-        WHERE status = 'published' AND id IN (${placeholders})`,
+         WHERE status = 'published' AND id IN (${placeholders})`,
     )
       .bind(...relatedIds)
       .all<ProjectRow>()
     const byId = new Map((results ?? []).map((item) => [item.id, item]))
     rows = relatedIds.map((id) => byId.get(id)).filter((item): item is ProjectRow => item !== undefined)
   } else if (row.related_mode !== 'manual') {
-    // Shared-category ranking, computed in SQL-adjacent JS: the projects table
-    // is small (dozens of rows), the map query is one round trip.
+    // Primary-first auto mode: projects sharing the same primary catalog service
+    // come first (in position order), then the old shared-category ranking.
     const [mine, others] = await Promise.all([
       categoriesByProject(env, [row.id]),
       env.DB.prepare(
         `SELECT * FROM projects
-          WHERE status = 'published' AND id != ?
-          ORDER BY position ASC, published_at DESC, id ASC
-          LIMIT 100`,
+           WHERE status = 'published' AND id != ?
+           ORDER BY position ASC, published_at DESC, id ASC
+           LIMIT 100`,
       )
         .bind(row.id)
         .all<ProjectRow>(),
     ])
 
-    const shared = new Set((mine.get(row.id) ?? []).map((category) => category.slug))
-    const othersCategories = await categoriesByProject(env, (others.results ?? []).map((item) => item.id))
+    // Get this project's normalized services to find the primary
+    const mineAssignments = await env.DB.prepare(ASSIGNMENT_COLUMNS)
+      .bind(row.id)
+      .all<AssignmentRow>()
 
-    rows = (others.results ?? [])
-      .map((item) => ({
-        row: item,
-        score: (othersCategories.get(item.id) ?? []).filter((category) => shared.has(category.slug)).length,
-      }))
-      .sort((a, b) => b.score - a.score || a.row.position - b.row.position)
-      .slice(0, 8)
-      .map((item) => item.row)
+    const myServices = projectServices(toAssignments(mineAssignments.results ?? []))
+    const primary = myServices.primary
+
+    if (primary) {
+      // Find other published projects with the SAME primary service
+      const { results: primaryResults } = await env.DB.prepare(
+        `SELECT p.* FROM projects p
+           JOIN project_category_map m ON m.project_id = p.id
+           JOIN project_categories c ON c.id = m.category_id
+          WHERE p.status = 'published'
+            AND p.id != ?
+            AND c.slug = ?
+            AND m.is_primary = 1
+          ORDER BY p.position ASC, p.published_at DESC, p.id ASC
+          LIMIT 8`,
+      )
+        .bind(row.id, primary)
+        .all<ProjectRow>()
+
+      if ((primaryResults.results ?? []).length > 0) {
+        rows = primaryResults.results ?? []
+      } else {
+        // No other project flags this as primary — fall through to shared-category
+        const shared = new Set((mine.get(row.id) ?? []).map((category) => category.slug))
+        const othersCategories = await categoriesByProject(env, (others.results ?? []).map((item) => item.id))
+
+        rows = (others.results ?? [])
+          .map((item) => ({
+            row: item,
+            score: (othersCategories.get(item.id) ?? []).filter((category) => shared.has(category.slug)).length,
+          }))
+          .sort((a, b) => b.score - a.score || a.row.position - b.row.position)
+          .slice(0, 8)
+          .map((item) => item.row)
+      }
+    } else {
+      // No primary (legacy row) — old shared-category ranking
+      const shared = new Set((mine.get(row.id) ?? []).map((category) => category.slug))
+      const othersCategories = await categoriesByProject(env, (others.results ?? []).map((item) => item.id))
+
+      rows = (others.results ?? [])
+        .map((item) => ({
+          row: item,
+          score: (othersCategories.get(item.id) ?? []).filter((category) => shared.has(category.slug)).length,
+        }))
+        .sort((a, b) => b.score - a.score || a.row.position - b.row.position)
+        .slice(0, 8)
+        .map((item) => item.row)
+    }
   }
 
   if (rows.length === 0) return []
@@ -478,6 +633,30 @@ async function resolveRelated(env: Env, row: ProjectRow): Promise<ProjectCard[]>
  * rule).
  */
 export async function getProjectDetail(env: Env, row: ProjectRow): Promise<ProjectDetail | null> {
+  // Normalize the bagel-bar v2 content (single source of truth, spec §2.3)
+  const assignments = await env.DB.prepare(ASSIGNMENT_COLUMNS)
+    .bind(row.id)
+    .all<AssignmentRow>()
+
+  const normalized = normalizeProjectContent(
+    {
+      layout_version: row.layout_version,
+      industry: row.industry,
+      year: row.year,
+      custom_tags_json: row.custom_tags_json,
+      sections_json: row.sections_json,
+      gallery_blocks_json: row.gallery_blocks_json,
+      intro_html: row.intro_html,
+      feature_heading: row.feature_heading,
+      feature_text: row.feature_text,
+      feature_image: row.feature_image,
+      gallery: row.gallery,
+      created_at: row.created_at,
+    },
+    toAssignments(assignments.results ?? []),
+  )
+
+  // Resolve hero / feature / OG images
   const [heroRef, heroMobileRef, featureRef, ogRef] = [
     parseImageRef(row.hero_image),
     parseImageRef(row.hero_image_mobile),
@@ -496,6 +675,21 @@ export async function getProjectDetail(env: Env, row: ProjectRow): Promise<Proje
 
   const categories = (await categoriesByProject(env, [row.id])).get(row.id) ?? []
 
+  // Resolve gallery block images in ONE batch, then hand each item its asset
+  // by walking the flat result in the same order the refs were collected.
+  const allBlockRefs = normalized.galleryBlocks.flatMap((block) => block.items)
+  const blockAssets = await resolveRefs(env, allBlockRefs)
+  let assetCursor = 0
+  const galleryBlocksWithAssets: (GalleryBlock & { items: (GalleryItem & { asset: ImageAsset | null })[] })[] =
+    normalized.galleryBlocks.map((block) => {
+      const itemsWithAssets = block.items.map((item) => ({
+        ...item,
+        asset: blockAssets[assetCursor++] ?? null,
+      }))
+      return { ...block, items: itemsWithAssets }
+    })
+
+  // Resolve section images — none currently, but future-proofing
   const detail: ProjectDetail = {
     id: row.id,
     slug: row.slug,
@@ -510,6 +704,13 @@ export async function getProjectDetail(env: Env, row: ProjectRow): Promise<Proje
       focalY: 50,
     },
     categories,
+    layoutVersion: normalized.layoutVersion,
+    industry: normalized.industry,
+    year: normalized.year,
+    services: normalized.services,
+    customTags: normalized.customTags,
+    sections: normalized.sections,
+    galleryBlocks: galleryBlocksWithAssets as ProjectDetail['galleryBlocks'],
     hero: {
       type: row.hero_type === 'video' && row.hero_video_url ? 'video' : 'image',
       image: image ?? { url: '', srcSet: '', width: 0, height: 0, alt: '', focalX: 50, focalY: 50 },
@@ -584,4 +785,28 @@ export async function findDetail(
   if (!row) return null
   if (row.status !== 'published' && !includeDrafts) return null
   return getProjectDetail(env, row)
+}
+
+// --- Re-exports from project-layout (for the renderer) ---------------------------
+
+export {
+  projectServices,
+  tagPills,
+  normalizeProjectContent,
+  projectYear,
+  legacySections,
+  legacyGalleryBlocks,
+  galleryLayout,
+  blockAspectRatio,
+  autoArrangeLayouts,
+  type GalleryItem,
+  type GalleryBlock,
+  type StorySection,
+  type ProjectServices,
+  type ServiceAssignment,
+  LAYOUT_LIMITS,
+  GALLERY_LAYOUTS,
+  GALLERY_RATIOS,
+  GALLERY_LAYOUT_IDS,
+  GALLERY_RATIO_IDS,
 }

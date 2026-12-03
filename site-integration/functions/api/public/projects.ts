@@ -4,13 +4,16 @@ import type { Env, PagesContext } from '../_lib/types'
 
 /*
  * GET /api/public/projects — published case-study cards (cms-projects-spec.md
- * §5.1). Query: `category` (slug), `featured=1`, `limit` (default 12, max 50),
- * `cursor` (opaque offset from the previous page). Ordered by position, then
- * published_at desc.
+ * §5.1). Query: `category` (slug), `service` (catalog slug alias), `featured=1`,
+ * `limit` (default 12, max 50), `cursor` (opaque offset from the previous page).
+ * Ordered by position, then published_at desc.
  *
  * The cursor is the integer offset the previous response handed out; anything
  * that is not a non-negative integer restarts at page one rather than erroring,
  * so a stale or hand-edited link can never break the grid.
+ *
+ * `service` is an alias for `category` (bagel-bar §5): a catalog service slug
+ * is also a `project_categories.slug`, so the same join-table query answers it.
  */
 
 const DEFAULT_LIMIT = 12
@@ -21,7 +24,12 @@ export const onRequestGet = async (context: PagesContext<Env>): Promise<Response
   return withEdgeCache(context.request, context, version, async () => {
     const url = new URL(context.request.url)
 
-    const category = url.searchParams.get('category')?.trim() || undefined
+    // `service` wins when both are present; either way the value is the same
+    // join-table slug and the list query below is identical.
+    const category =
+      url.searchParams.get('service')?.trim() ||
+      url.searchParams.get('category')?.trim() ||
+      undefined
     const featured = url.searchParams.get('featured') === '1'
     const rawLimit = Number(url.searchParams.get('limit'))
     const limit =
