@@ -102,17 +102,16 @@ const assets = [
   ['hero-terminal', 'hero-terminal.svg', 'Terminal hero placeholder', 'team'],
 ]
 
-const clients = [
-  'emap',
-  'WR Partners',
-  'Hard Rock Cafe',
-  'ISTOBAL',
-  'LEONARDO Hotels',
-  'HITACHI',
-  'Haines Watts',
-  'VISLINK',
-  'AP NUT',
-]
+/*
+ * The client marquee uses the site's real SVG logo files, NOT generated
+ * text placeholders (mobile-speed/marquee check). `home.CLIENTS` and
+ * `home.CLIENT_LOGOS` are the single source of truth for the 5 client marks
+ * in src/assets/marino/client-*.svg.
+ */
+const clients = home.CLIENTS.map((name) => ({
+  name,
+  filename: `${home.CLIENT_LOGOS[name]}.svg`,
+}))
 
 function xml(value) {
   return value
@@ -178,16 +177,11 @@ for (const [key, filename, alt, tag] of assets) {
   })
 }
 
-for (const name of clients) {
-  const slug = name
-    .toLowerCase()
-    .replace(/&/g, 'and')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-  const filename = `${slug}.svg`
-  const body = Buffer.from(clientLogo(name))
-  const localPath = join(temp, filename)
-  writeFileSync(localPath, body)
+for (const { name, filename } of clients) {
+  const localPath = join(assetsRoot, filename)
+  if (!existsSync(localPath)) throw new Error(`Missing client logo SVG: ${localPath}`)
+  const body = readFileSync(localPath)
+  const slug = filename.replace(/\.svg$/, '')
   const id = `med_${seedId(mediaOffset++)}`
   media.push({
     id,
@@ -204,6 +198,8 @@ for (const name of clients) {
     localPath,
   })
 }
+// Keep the deterministic seed IDs of subsequent media stable (9 legacy slots).
+mediaOffset += 9 - clients.length
 
 const byKey = new Map(media.map((row) => [row.key, row]))
 const byFilename = new Map(media.map((row) => [row.filename, row]))
@@ -656,7 +652,7 @@ entries.push(
 )
 
 entries.push(
-  ...clients.map((name, index) => {
+  ...clients.map(({ name }, index) => {
     const key = media.find((row) => row.alt === `${name} logo`)?.key
     if (!key) throw new Error(`Missing logo for client ${name}`)
     const row = byKey.get(key)
@@ -726,6 +722,20 @@ function quote(value) {
 }
 
 const statements = ['PRAGMA foreign_keys = ON;']
+
+// Remove stale text-only client SVGs and their entries from earlier seeds
+// (the marquee must show the real client-*.svg lockups, never <text> placeholders).
+const realClientFiles = clients.map((client) => quote(client.filename)).join(', ')
+statements.push(`DELETE FROM media_usage WHERE media_id IN (
+    SELECT id FROM media WHERE r2_key LIKE 'uploads/2026/10/chuech-seed/clients/%'
+      AND filename NOT IN (${realClientFiles})
+  );`)
+statements.push(`DELETE FROM entries WHERE collection = 'clients' AND json_extract(data, '$.logo.mediaId') IN (
+    SELECT id FROM media WHERE r2_key LIKE 'uploads/2026/10/chuech-seed/clients/%'
+      AND filename NOT IN (${realClientFiles})
+  );`)
+statements.push(`DELETE FROM media WHERE r2_key LIKE 'uploads/2026/10/chuech-seed/clients/%'
+    AND filename NOT IN (${realClientFiles});`)
 
 for (const row of media) {
   statements.push(`INSERT INTO media (
