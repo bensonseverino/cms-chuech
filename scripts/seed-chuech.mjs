@@ -87,10 +87,10 @@ const assets = [
   ['work-ph', 'work-ph.svg', 'Project card placeholder', 'project'],
   ['hero-team', 'hero-team.svg', 'The Chuech Studio team placeholder', 'team'],
   ['article-ph', 'article-ph.svg', 'Article placeholder', 'article'],
-  ['service-branding', 'service-branding.svg', 'Branding service placeholder', 'service'],
-  ['service-web-design', 'service-web-design.svg', 'Web Design service placeholder', 'service'],
-  ['service-seo', 'service-seo.svg', 'SEO service placeholder', 'service'],
-  ['service-ppc', 'service-ppc.svg', 'PPC service placeholder', 'service'],
+  ['service-branding', 'service-branding.webp', 'Branding service placeholder', 'service'],
+  ['service-web-design', 'service-web-design.webp', 'Web Design service placeholder', 'service'],
+  ['service-seo', 'service-seo.webp', 'SEO service placeholder', 'service'],
+  ['service-ppc', 'service-ppc.webp', 'PPC service placeholder', 'service'],
   ['service-video', 'service-video.svg', 'Video service placeholder', 'service'],
   ['blackbird', 'blackbird.svg', 'Blackbird case study placeholder', 'project'],
   ['blackbird-logo', 'blackbird-logo.svg', 'Blackbird logo placeholder', 'logo'],
@@ -145,18 +145,29 @@ const media = []
 let mediaOffset = 100
 
 for (const [key, filename, alt, tag] of assets) {
-  const path = join(assetsRoot, filename)
-  if (!existsSync(path)) throw new Error(`Missing site asset: ${path}`)
-  const body = readFileSync(path)
+  let path = join(assetsRoot, filename)
+  let body
+  if (existsSync(path)) {
+    body = readFileSync(path)
+  } else if (filename.endsWith('.svg')) {
+    // Placeholder SVGs the site no longer ships (article-ph, service-video):
+    // generate the same labelled placeholder the client logos use.
+    body = Buffer.from(clientLogo(alt))
+    path = join(temp, filename)
+    writeFileSync(path, body)
+  } else {
+    throw new Error(`Missing site asset: ${path}`)
+  }
   const text = body.toString('utf8')
+  const isWebp = filename.endsWith('.webp')
   const id = `med_${seedId(mediaOffset++)}`
   const r2Key = `uploads/2026/10/chuech-seed/${filename}`
   media.push({
     id,
     key,
     r2Key,
-    kind: 'svg',
-    mime: 'image/svg+xml',
+    kind: isWebp ? 'image' : 'svg',
+    mime: isWebp ? 'image/webp' : 'image/svg+xml',
     size: body.length,
     ...dimensions(text),
     filename,
@@ -416,13 +427,13 @@ documents.push({
       ctaLabel: home.BRIEF_CTA.button.label,
       ctaTo: home.BRIEF_CTA.button.href,
     },
+    // The site no longer ships an INSIGHTS/ARTICLES export (the home insights
+    // band was removed); keep the schema-valid empty group so older readers
+    // that expect the key still parse.
     insights: {
-      heading: home.INSIGHTS.heading,
-      articles: home.ARTICLES.map((article) => slugFromHref(article.href)),
-      viewAll: {
-        label: home.INSIGHTS.viewAll.label,
-        to: home.INSIGHTS.viewAll.href,
-      },
+      heading: 'Insights',
+      articles: [],
+      viewAll: { label: 'View all articles', to: '/insights' },
     },
     caseStudy: {
       heading: home.CASE_STUDY.heading,
@@ -668,26 +679,9 @@ const articleDates = {
   'May . 2026': '2026-05-01',
 }
 
-entries.push(
-  ...home.ARTICLES.map((article, index) => {
-    const slug = slugFromHref(article.href)
-    return {
-      collection: 'articles',
-      slug,
-      sort: (index + 1) * 10,
-      data: {
-        slug,
-        title: article.title,
-        date: articleDates[article.dateLabel] ?? '2026-07-01',
-        excerpt: article.excerpt,
-        categories: [...article.categories],
-        image: ref(article.image, article.title),
-        body: `${article.excerpt}\n\nMore detail from the Chuech Studio team will be added here.`,
-        sort: (index + 1) * 10,
-      },
-    }
-  }),
-)
+// Articles are no longer seeded as published entries: the site's posts are
+// deliberate unpublished drafts (src/content/posts.ts, SEO spec Step 7) that
+// the owner completes in the CMS. Seeding none keeps that intent intact.
 
 /* -------------------------------------------------------------- validation -- */
 
