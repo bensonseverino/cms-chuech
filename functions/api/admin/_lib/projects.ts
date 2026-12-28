@@ -1,12 +1,17 @@
 import {
   PROJECT_LIMITS,
+  embedUrlError,
   normalizeProjectContent,
   projectPublishChecklist,
   projectPublishErrors,
   projectSchema,
+  sanitizeBlockHtml,
   sanitizeIntroHtml,
+  videoBlockUrlError,
   videoUrlError,
   type ImageRef,
+  type PageStyles,
+  type ProjectBlock,
   type ProjectInput,
   type PublishChecklistItem,
   type ServiceAssignment,
@@ -54,6 +59,8 @@ export const PROJECT_COLUMNS = [
   'sections_json',
   'gallery',
   'gallery_blocks_json',
+  'blocks_json',
+  'page_styles_json',
   'custom_tags_json',
   'review_id',
   'testimonial_quote',
@@ -94,6 +101,8 @@ export type ProjectRow = {
   sections_json: string
   gallery: string
   gallery_blocks_json: string
+  blocks_json: string
+  page_styles_json: string
   custom_tags_json: string
   review_id: string | null
   testimonial_quote: string | null
@@ -214,6 +223,26 @@ export function imageColumn(ref: ImageRef | undefined | null): string | null {
   })
 }
 
+function parseBlocks(value: string | null | undefined): ProjectBlock[] {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? (parsed as ProjectBlock[]) : []
+  } catch {
+    return []
+  }
+}
+
+function parsePageStyles(value: string | null | undefined): PageStyles {
+  if (!value) return {}
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as PageStyles) : {}
+  } catch {
+    return {}
+  }
+}
+
 // --- Row ↔ input -------------------------------------------------------------
 
 /**
@@ -240,6 +269,8 @@ export function rowToInput(
     customTags: content.customTags,
     sections: content.sections,
     galleryBlocks: content.galleryBlocks,
+    blocks: parseBlocks(row.blocks_json),
+    pageStyles: parsePageStyles(row.page_styles_json),
     isFeatured: row.is_featured === 1,
     position: row.position,
     heroType: row.hero_type === 'video' ? 'video' : 'image',
@@ -482,6 +513,31 @@ export function validateProjectPayload(raw: unknown, env: Env): ValidationOutcom
           })),
         }
       : {}),
+    // Text blocks carry restricted rich text — the same allow-list (§1.3).
+    ...(parsed.data.blocks
+      ? {
+          blocks: parsed.data.blocks.map((block) =>
+            block.type === 'text'
+              ? { ...block, data: { ...block.data, html: sanitizeBlockHtml(block.data.html) } }
+              : block,
+          ) as ProjectBlock[],
+        }
+      : {}),
+  }
+
+  // Block URL rules are checked here (draft time) because the editor's media /
+  // URL pickers can only produce valid values — a failure is a bug, not a draft.
+  for (const [index, block] of (input.blocks ?? []).entries()) {
+    if (block.type === 'embed') {
+      const message = embedUrlError(block.data.url)
+      if (message) return { ok: false, fields: [{ path: `blocks[${index}].data.url`, message }] }
+    }
+    if (block.type === 'video' && block.data.url) {
+      const message = videoBlockUrlError(block.data.url, allowedVideoHosts(env))
+      if (message) {
+        return { ok: false, fields: [{ path: `blocks[${index}].data.url`, message }] }
+      }
+    }
   }
 
   // The picker refines the tag list, it never replaces it: anything selected
@@ -593,6 +649,18 @@ export async function categoryRowsForSlugs(
   return rows
 }
 
+/** Every ImageRef inside the block stack, for `media_usage`. */
+export function blockImageRefs(blocks: readonly ProjectBlock[] = []): ImageRef[] {
+  const refs: ImageRef[] = []
+  for (const block of blocks) {
+    if (block.type === 'image') refs.push(block.data.image)
+    else if (block.type === 'grid') refs.push(...block.data.images)
+    else if (block.type === 'beforeAfter') refs.push(block.data.before, block.data.after)
+    else if (block.type === 'video' && block.data.poster) refs.push(block.data.poster)
+  }
+  return refs.filter((ref): ref is ImageRef => Boolean(ref?.mediaId))
+}
+
 /** Every ImageRef in a project, for `media_usage`. */
 export function projectImageRefs(input: ProjectInput): ImageRef[] {
   return collectImageRefs({
@@ -603,7 +671,7 @@ export function projectImageRefs(input: ProjectInput): ImageRef[] {
     gallery: input.gallery ?? [],
     galleryBlocks: input.galleryBlocks ?? [],
     ogImage: input.ogImage,
-  })
+  }).concat(blockImageRefs(input.blocks ?? []))
 }
 
 /**
@@ -727,6 +795,7 @@ export function projectSaveStatements(
          hero_video_url = ?, hero_lead = ?, hero_body = ?, intro_html = ?,
          feature_heading = ?, feature_text = ?, feature_image = ?,
          sections_json = ?, gallery = ?, gallery_blocks_json = ?,
+         blocks_json = ?, page_styles_json = ?,
          custom_tags_json = ?, layout_version = 2,
          review_id = ?, testimonial_quote = ?, testimonial_author = ?, testimonial_company = ?,
          related_mode = ?, related_ids = ?, seo_title = ?, seo_description = ?,
@@ -754,6 +823,8 @@ export function projectSaveStatements(
       JSON.stringify(input.sections ?? []),
       imageRefsColumn(mirroredGallery(input)),
       JSON.stringify(input.galleryBlocks ?? []),
+      JSON.stringify(input.blocks ?? []),
+      JSON.stringify(input.pageStyles ?? {}),
       JSON.stringify(input.customTags ?? []),
       input.reviewId ?? null,
       input.testimonialQuote ?? null,

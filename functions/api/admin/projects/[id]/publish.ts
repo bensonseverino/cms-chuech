@@ -56,8 +56,12 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
       })
     }
 
+    // Publishing snapshots the block stack: later draft edits stay invisible
+    // until the next Publish (chuech-project-editor-spec).
     await context.env.DB.prepare(
       `UPDATE projects SET status = 'published', published_at = datetime('now'),
+         published_blocks_json = blocks_json,
+         published_page_styles_json = page_styles_json,
          updated_at = datetime('now') WHERE id = ?`,
     )
       .bind(id)

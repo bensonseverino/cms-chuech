@@ -120,11 +120,12 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
            (id, slug, title, client_name, industry, year, status, is_featured, position,
             card_image, hero_type, hero_image, hero_image_mobile, hero_video_url,
             hero_lead, hero_body, intro_html, feature_heading, feature_text,
-            feature_image, sections_json, gallery, gallery_blocks_json, custom_tags_json,
+            feature_image, sections_json, gallery, gallery_blocks_json,
+            blocks_json, page_styles_json, custom_tags_json,
             review_id, testimonial_quote, testimonial_author,
             testimonial_company, related_mode, related_ids, seo_title,
             seo_description, og_image, layout_version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                  ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, datetime('now'), datetime('now'))`,
       )
         .bind(
@@ -150,6 +151,8 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
           JSON.stringify(stored.sections ?? []),
           JSON.stringify(stored.gallery ?? []),
           JSON.stringify(stored.galleryBlocks ?? []),
+          JSON.stringify(stored.blocks ?? []),
+          JSON.stringify(stored.pageStyles ?? {}),
           JSON.stringify(stored.customTags ?? []),
           stored.reviewId ?? null,
           stored.testimonialQuote ?? null,

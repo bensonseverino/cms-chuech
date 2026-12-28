@@ -45,7 +45,8 @@ import type {
   ReviewListResponse,
   ReviewView,
 } from '../api/types'
-import type { GalleryBlock, StorySection } from '@marino/content-schema'
+import type { GalleryBlock, PageStyles, ProjectBlock, StorySection } from '@marino/content-schema'
+import { BlocksEditor } from '../components/project/BlocksEditor'
 import { PROJECT_LIMITS, slugify } from '@marino/content-schema'
 
 /*
@@ -87,6 +88,8 @@ type Form = {
   sections: StorySection[]
   gallery: ImageRef[]
   galleryBlocks: GalleryBlock[]
+  blocks: ProjectBlock[]
+  pageStyles: PageStyles
   testimonialQuote: string
   testimonialAuthor: string
   testimonialCompany: string
@@ -123,6 +126,8 @@ const emptyForm: Form = {
   sections: [],
   gallery: [],
   galleryBlocks: [],
+  blocks: [],
+  pageStyles: {},
   testimonialQuote: '',
   testimonialAuthor: '',
   testimonialCompany: '',
@@ -164,6 +169,8 @@ function formFromView(view: ProjectView): Form {
     sections: view.sections ?? [],
     gallery: view.gallery ?? [],
     galleryBlocks: view.galleryBlocks ?? [],
+    blocks: view.blocks ?? [],
+    pageStyles: view.pageStyles ?? {},
     testimonialQuote: view.testimonialQuote ?? '',
     testimonialAuthor: view.testimonialAuthor ?? '',
     testimonialCompany: view.testimonialCompany ?? '',
@@ -207,6 +214,8 @@ function payloadOf(form: Form): Record<string, unknown> {
     sections: form.sections,
     gallery: form.gallery,
     galleryBlocks: form.galleryBlocks,
+    blocks: form.blocks,
+    pageStyles: form.pageStyles,
     testimonialQuote: form.testimonialQuote,
     testimonialAuthor: form.testimonialAuthor,
     testimonialCompany: form.testimonialCompany,
@@ -937,6 +946,37 @@ export default function ProjectEditor() {
           }}
           errors={fieldErrors}
           projectTitle={form.title}
+        />
+      </Panel>
+
+      {/* 6.5 — Page blocks (chuech-project-editor-spec) */}
+      <Panel>
+        <PanelHeading
+          title="Page blocks"
+          description="Build the project page as a stack of blocks. When this project has blocks, they replace the story/gallery layout on the live page. Nothing changes live until you publish."
+        />
+        <BlocksEditor
+          blocks={form.blocks}
+          pageStyles={form.pageStyles}
+          media={mediaMap}
+          onChange={(blocks) => update('blocks', blocks)}
+          onPageStylesChange={(pageStyles) => update('pageStyles', pageStyles)}
+          onUploaded={(items) => {
+            const incoming: MediaMap = {}
+            for (const item of items) incoming[item.id] = item
+            mergeMedia(incoming)
+          }}
+          header={{
+            title: form.title || 'Untitled project',
+            client: form.clientName || form.industry,
+            service:
+              form.services.selected
+                .map(
+                  (slug) =>
+                    (data?.categories ?? []).find((category) => category.slug === slug)?.label ?? slug,
+                )
+                .join(' · ') || '',
+          }}
         />
       </Panel>
 

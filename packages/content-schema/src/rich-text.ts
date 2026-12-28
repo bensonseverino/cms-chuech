@@ -18,6 +18,9 @@
 
 const ALLOWED_TAGS = new Set(['p', 'br', 'strong', 'em', 'a', 'mark'])
 
+/** Block text additionally allows headings and lists (chuech-project-editor-spec). */
+const BLOCK_ALLOWED_TAGS = new Set([...ALLOWED_TAGS, 'h2', 'h3', 'ul', 'ol', 'li'])
+
 /** Elements whose *content* is dropped, not just their tags. */
 const DROP_CONTENT = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'noscript'])
 
@@ -41,6 +44,15 @@ export function escapeHtml(value: string): string {
  * input is returned as escaped text.
  */
 export function sanitizeIntroHtml(input: string | null | undefined): string {
+  return sanitizeHtml(input, ALLOWED_TAGS)
+}
+
+/** Sanitise a text block's rich text (headings/lists allowed). */
+export function sanitizeBlockHtml(input: string | null | undefined): string {
+  return sanitizeHtml(input, BLOCK_ALLOWED_TAGS)
+}
+
+function sanitizeHtml(input: string | null | undefined, allowed: ReadonlySet<string>): string {
   if (!input) return ''
 
   const source = input.length > 20_000 ? input.slice(0, 20_000) : input
@@ -65,7 +77,7 @@ export function sanitizeIntroHtml(input: string | null | undefined): string {
       continue
     }
 
-    if (!ALLOWED_TAGS.has(token.name)) continue
+    if (!allowed.has(token.name)) continue
 
     if (token.closing) {
       // Close the nearest matching element; ignore stray closers.

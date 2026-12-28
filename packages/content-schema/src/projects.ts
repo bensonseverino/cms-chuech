@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { inlineText } from './primitives'
+import { BLOCK_LIMITS, pageStylesSchema, projectBlockSchema } from './project-blocks'
 import {
   GALLERY_LAYOUT_IDS,
   GALLERY_RATIO_IDS,
@@ -38,6 +39,7 @@ export const PROJECT_LIMITS = {
   seoTitle: 70,
   seoDescription: 160,
   alt: 300,
+  blocks: BLOCK_LIMITS.blocks,
   clientName: 120,
   categorySlug: 40,
   categoryLabel: 40,
@@ -208,6 +210,14 @@ export const projectSchema = draftObject({
   /** Gallery blocks (§2.1); `gallery` above stays as their flattened mirror. */
   galleryBlocks: z.array(galleryBlockSchema).max(PROJECT_LIMITS.galleryBlocks),
 
+  /**
+   * Ordered content blocks (chuech-project-editor-spec). Empty/absent renders
+   * with the legacy layout; the array order IS the page order.
+   */
+  blocks: z.array(projectBlockSchema).max(PROJECT_LIMITS.blocks),
+  /** Page background + gap between blocks (defaults: #ffffff, 0). */
+  pageStyles: pageStylesSchema,
+
   testimonialQuote: inlineText(PROJECT_LIMITS.testimonialQuote),
   testimonialAuthor: inlineText(120),
   testimonialCompany: inlineText(120),
@@ -251,6 +261,8 @@ export const PROJECT_INPUT_KEYS = [
   'sections',
   'gallery',
   'galleryBlocks',
+  'blocks',
+  'pageStyles',
   'testimonialQuote',
   'testimonialAuthor',
   'testimonialCompany',
@@ -301,6 +313,8 @@ export function emptyProject(): ProjectInput {
       { id: 'section-2', heading: 'The Solution', body: '' },
     ],
     galleryBlocks: [],
+    blocks: [],
+    pageStyles: {},
   }
 }
 
@@ -464,7 +478,50 @@ export function projectPublishChecklist(project: Partial<ProjectInput>): Publish
     })
   }
 
+  // Block-based page (chuech-project-editor-spec): when blocks exist, every
+  // image in them needs alt text. A project without blocks is unaffected.
+  if ((project.blocks?.length ?? 0) > 0) {
+    items.push({
+      key: 'blockAlt',
+      label: 'Alt text on every block image',
+      ok: blockAltProblems(project).length === 0,
+      message: 'Add alt text to every block image before publishing',
+    })
+  }
+
   return items
+}
+
+/** One error per image in a block with no alt text, at its exact slot. */
+function blockAltProblems(project: Partial<ProjectInput>): FieldError[] {
+  const errors: FieldError[] = []
+  for (const [index, block] of (project.blocks ?? []).entries()) {
+    if (!block) continue
+    const refs: { value: { alt?: string } | undefined; path: string }[] = []
+    if (block.type === 'image') {
+      refs.push({ value: block.data?.image, path: `blocks[${index}].data.image.alt` })
+    }
+    if (block.type === 'grid') {
+      for (const [imageIndex, image] of (block.data?.images ?? []).entries()) {
+        refs.push({
+          value: image,
+          path: `blocks[${index}].data.images[${imageIndex}].alt`,
+        })
+      }
+    }
+    if (block.type === 'beforeAfter') {
+      refs.push(
+        { value: block.data?.before, path: `blocks[${index}].data.before.alt` },
+        { value: block.data?.after, path: `blocks[${index}].data.after.alt` },
+      )
+    }
+    for (const ref of refs) {
+      if (!filled(ref.value?.alt)) {
+        errors.push({ path: ref.path, message: 'Alt text is required' })
+      }
+    }
+  }
+  return errors
 }
 
 /** Field errors for the publish request; empty means publishable. */
@@ -486,13 +543,18 @@ export function projectPublishErrors(project: Partial<ProjectInput>): FieldError
     .filter((item) => !item.ok && !item.warning)
     // The two gallery items are expanded into one precise error per offender
     // below; a single generic "the gallery is wrong" would point at nothing.
-    .filter((item) => item.key !== 'galleryAlt' && item.key !== 'galleryLayout')
+    .filter((item) => item.key !== 'galleryAlt' && item.key !== 'galleryLayout' && item.key !== 'blockAlt')
     .map((item) => ({
       path: paths[item.key] ?? item.key,
       message: item.message ?? 'Required to publish',
     }))
 
-  return [...errors, ...galleryAltProblems(project), ...galleryLayoutProblems(project)]
+  return [
+    ...errors,
+    ...galleryAltProblems(project),
+    ...galleryLayoutProblems(project),
+    ...blockAltProblems(project),
+  ]
 }
 
 export function isPublishable(project: Partial<ProjectInput>): boolean {

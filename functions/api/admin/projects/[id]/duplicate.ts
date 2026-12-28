@@ -50,14 +50,14 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
           published_at,
           card_image, hero_type, hero_image, hero_image_mobile, hero_video_url,
           hero_lead, hero_body, intro_html, feature_heading, feature_text, feature_image,
-          sections_json, gallery, gallery_blocks_json, custom_tags_json,
+          sections_json, gallery, gallery_blocks_json, blocks_json, page_styles_json, custom_tags_json,
           testimonial_quote, testimonial_author, testimonial_company,
           related_mode, related_ids, seo_title, seo_description, og_image,
           layout_version, created_at, updated_at)
        SELECT ?, ?, ?, client_name, industry, year, 'draft', 0, ?, NULL,
               card_image, hero_type, hero_image, hero_image_mobile, hero_video_url,
               hero_lead, hero_body, intro_html, feature_heading, feature_text, feature_image,
-              sections_json, gallery, gallery_blocks_json, custom_tags_json,
+              sections_json, gallery, gallery_blocks_json, blocks_json, page_styles_json, custom_tags_json,
               testimonial_quote, testimonial_author, testimonial_company,
               related_mode, related_ids, seo_title, seo_description, og_image,
               layout_version, datetime('now'), datetime('now')

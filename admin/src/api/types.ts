@@ -89,6 +89,10 @@ export type GalleryBlock = {
   items: ImageRef[]
 }
 
+/** One block of the block-based project page (chuech-project-editor-spec). */
+export type ProjectBlock = import('@marino/content-schema').ProjectBlock
+export type PageStyles = import('@marino/content-schema').PageStyles
+
 /** The service assignment the picker edits (spec §4.2). */
 export type ProjectServices = {
   primary?: string
@@ -123,6 +127,8 @@ export type ProjectInput = {
   sections?: StorySection[]
   gallery?: ImageRef[]
   galleryBlocks?: GalleryBlock[]
+  blocks?: ProjectBlock[]
+  pageStyles?: PageStyles
   reviewId?: string | null
   testimonialQuote?: string
   testimonialAuthor?: string
