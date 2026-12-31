@@ -18,6 +18,8 @@ import { sanitizeBlockHtml } from '@marino/content-schema'
 import { uploadProjectImage } from '../../api/client'
 import type { ImageRef, MediaMap, MediaView } from '../../api/types'
 import { useToast } from '../../providers/ToastProvider'
+import { autoAltForProject, type AltSource } from '@marino/content-schema'
+import { MAX_UPLOAD_BYTES } from '../../api/client'
 import { Button, Select, TextInput, Textarea, Toggle } from '../ui'
 import { ImageRefField } from '../../screens/ImageRefField'
 
@@ -43,10 +45,13 @@ type UploadItem = {
   id: string
   name: string
   file: File
+  thumbnail: string | null
   progress: number
   error: string | null
   done: boolean
 }
+
+const UPLOAD_CONCURRENCY = 3
 
 type UndoState = { block: ProjectBlock; index: number }
 
@@ -84,15 +89,20 @@ export function BlocksEditor({
   onChange,
   onPageStylesChange,
   onUploaded,
+  onAfterUpload,
+  altSource,
   header,
   disabled = false,
 }: {
   blocks: ProjectBlock[]
   pageStyles: PageStyles
   media: MediaMap
-  onChange: (blocks: ProjectBlock[]) => void
+  /** Functional updater so concurrent uploads never overwrite each other. */
+  onChange: (update: (current: ProjectBlock[]) => ProjectBlock[]) => void
   onPageStylesChange: (styles: PageStyles) => void
   onUploaded?: (items: MediaView[]) => void
+  onAfterUpload?: () => void
+  altSource: AltSource
   header: { title: string; client?: string; service?: string }
   disabled?: boolean
 }) {
@@ -109,23 +119,23 @@ export function BlocksEditor({
 
   const updateBlock = useCallback(
     (index: number, next: ProjectBlock) => {
-      const copy = [...blocks]
-      copy[index] = next
-      onChange(copy)
+      onChange((current) => current.map((item, i) => (i === index ? next : item)))
     },
-    [blocks, onChange],
+    [onChange],
   )
 
   const move = useCallback(
     (index: number, direction: -1 | 1) => {
-      const target = index + direction
-      if (target < 0 || target >= blocks.length) return
-      const copy = [...blocks]
-      const [item] = copy.splice(index, 1)
-      copy.splice(target, 0, item)
-      onChange(copy)
+      onChange((current) => {
+        const target = index + direction
+        if (target < 0 || target >= current.length) return current
+        const copy = [...current]
+        const [item] = copy.splice(index, 1)
+        copy.splice(target, 0, item)
+        return copy
+      })
     },
-    [blocks, onChange],
+    [onChange],
   )
 
   const remove = useCallback(
@@ -133,7 +143,7 @@ export function BlocksEditor({
       const block = blocks[index]
       if (!block) return
       if (undoTimer.current) window.clearTimeout(undoTimer.current)
-      onChange(blocks.filter((_, i) => i !== index))
+      onChange((current) => current.filter((_, i) => i !== index))
       if (selectedId === block.id) setSelectedId(null)
       setUndo({ block, index })
       undoTimer.current = window.setTimeout(() => setUndo(null), 10_000)
@@ -143,13 +153,15 @@ export function BlocksEditor({
 
   const restore = useCallback(() => {
     if (!undo) return
-    const copy = [...blocks]
-    copy.splice(Math.min(undo.index, copy.length), 0, undo.block)
-    onChange(copy)
+    onChange((current) => {
+      const copy = [...current]
+      copy.splice(Math.min(undo.index, copy.length), 0, undo.block)
+      return copy
+    })
     setSelectedId(undo.block.id)
     setUndo(null)
     if (undoTimer.current) window.clearTimeout(undoTimer.current)
-  }, [blocks, onChange, undo])
+  }, [onChange, undo])
 
   useEffect(() => () => {
     if (undoTimer.current) window.clearTimeout(undoTimer.current)
@@ -158,36 +170,53 @@ export function BlocksEditor({
   const addBlock = useCallback(
     (type: ProjectBlock['type']) => {
       const block = emptyBlock(type)
-      onChange([...blocks, block])
+      onChange((current) => [...current, block])
       setSelectedId(block.id)
     },
-    [blocks, onChange],
+    [onChange],
   )
 
   const runUpload = useCallback(
-    async (item: UploadItem, appendAsGrid = false) => {
+    async (item: UploadItem, appendAsGrid = false, totalInBatch = 1, positionInBatch = 1) => {
       setUploads((current) =>
         current.map((entry) => (entry.id === item.id ? { ...entry, error: null, progress: 0 } : entry)),
       )
       try {
-        const uploaded = await uploadProjectImage(item.file, (percent) => {
-          setUploads((current) =>
-            current.map((entry) => (entry.id === item.id ? { ...entry, progress: percent } : entry)),
-          )
+        const alt = autoAltForProject(altSource, {
+          index: positionInBatch,
+          total: totalInBatch,
         })
+        const uploaded = await uploadProjectImage(
+          item.file,
+          (percent) => {
+            setUploads((current) =>
+              current.map((entry) => (entry.id === item.id ? { ...entry, progress: percent } : entry)),
+            )
+          },
+          alt,
+          true,
+        )
         onUploaded?.([uploaded])
         setUploads((current) =>
           current.map((entry) => (entry.id === item.id ? { ...entry, done: true, progress: 100 } : entry)),
         )
-        const ref: ImageRef = { mediaId: uploaded.id, alt: uploaded.alt ?? '' }
+        const ref: ImageRef = {
+          mediaId: uploaded.id,
+          alt: uploaded.alt ?? alt,
+          altIsAuto: true,
+        }
         if (appendAsGrid) {
-          onChange([
-            ...blocks,
+          onChange((current) => [
+            ...current,
             { id: newBlockId(), type: 'grid', data: { images: [ref] } } as ProjectBlock,
           ])
         } else {
-          onChange([...blocks, { id: newBlockId(), type: 'image', data: { image: ref } } as ProjectBlock])
+          onChange((current) => [
+            ...current,
+            { id: newBlockId(), type: 'image', data: { image: ref } } as ProjectBlock,
+          ])
         }
+        onAfterUpload?.()
       } catch (cause) {
         setUploads((current) =>
           current.map((entry) =>
@@ -198,29 +227,48 @@ export function BlocksEditor({
         )
       }
     },
-    [blocks, onChange, onUploaded],
+    [altSource, onChange, onAfterUpload, onUploaded],
   )
 
   const queueFiles = useCallback(
     (files: FileList | File[]) => {
-      const list = [...files].filter((file) => file.type.startsWith('image/'))
+      const list = [...files].filter((file) => file.type.startsWith('image/') || /\.hei[cf]$/i.test(file.name))
       if (list.length === 0) {
         push({ title: 'Only image files can be dropped here', tone: 'error' })
         return
       }
-      const items: UploadItem[] = list.map((file) => ({
+      const oversize = list.filter((file) => file.size > MAX_UPLOAD_BYTES)
+      if (oversize.length > 0) {
+        push({
+          title: `${oversize[0].name} is over the 50 MB limit`,
+          description: 'Resize or compress the file and try again.',
+          tone: 'error',
+        })
+      }
+      const accepted = list.filter((file) => file.size <= MAX_UPLOAD_BYTES)
+      if (accepted.length === 0) return
+
+      const items: UploadItem[] = accepted.map((file) => ({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         name: file.name,
         file,
+        thumbnail: URL.createObjectURL(file),
         progress: 0,
         error: null,
         done: false,
       }))
       setUploads((current) => [...current, ...items])
+      // Three at a time, immediately on selection; a failure never stops the rest.
       void (async () => {
-        for (const item of items) {
-          await runUpload(item, items.length > 1)
-        }
+        const queue = [...items]
+        const workers = Array.from({ length: Math.min(UPLOAD_CONCURRENCY, queue.length) }, async () => {
+          while (queue.length > 0) {
+            const next = queue.shift()
+            if (!next) return
+            await runUpload(next, accepted.length > 1, accepted.length, items.indexOf(next) + 1)
+          }
+        })
+        await Promise.all(workers)
       })()
     },
     [push, runUpload],
@@ -279,7 +327,7 @@ export function BlocksEditor({
                   const copy = [...blocks]
                   const [item] = copy.splice(from, 1)
                   copy.splice(index, 0, item)
-                  onChange(copy)
+                  onChange(() => copy)
                   setDragId(null)
                 }}
                 className={[
@@ -380,7 +428,8 @@ export function BlocksEditor({
             }}
           >
             <p className="text-[12px] text-obsidian/55">
-              Drop images here to add them (multiple files welcome).
+              Drop images here to add them — up to 3 at a time, 10 MB recommended, 50 MB max.
+              Large photos are resized automatically.
             </p>
             <Button
               variant="ghost"
@@ -408,8 +457,17 @@ export function BlocksEditor({
             <ul className="mt-3 flex flex-col gap-2">
               {uploads.map((item) => (
                 <li key={item.id} className="rounded-card-lg bg-fog/70 px-3 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate text-[12px] font-medium">{item.name}</span>
+                  <div className="flex items-center gap-2">
+                    {item.thumbnail ? (
+                      <img
+                        src={item.thumbnail}
+                        alt=""
+                        className="h-9 w-9 shrink-0 rounded-card-sm object-cover"
+                      />
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
+                      {item.name}
+                    </span>
                     {item.done ? (
                       <span className="text-[11px] font-semibold text-obsidian/50">Done</span>
                     ) : item.error ? (

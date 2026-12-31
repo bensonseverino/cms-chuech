@@ -81,7 +81,11 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
 
     const validation = validateProjectPayload(body.value, context.env)
     if (!validation.ok) {
-      return error('unprocessable', 'Some fields need attention', { fields: validation.fields })
+      const errors: Record<string, string> = {}
+      for (const field of validation.fields) {
+        if (!errors[field.path]) errors[field.path] = field.message
+      }
+      return error('unprocessable', 'Some fields need attention', { fields: validation.fields, errors })
     }
 
     const id = newId()

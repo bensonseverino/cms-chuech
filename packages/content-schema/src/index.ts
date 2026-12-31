@@ -19,6 +19,7 @@ export * from './project-layout'
 /* Block-based project page (chuech-project-editor-spec): the block schema and
    page styles shared by the editor, the APIs and the site renderer. */
 export * from './project-blocks'
+export * from './project-alt'
 export {
   DEFAULT_VIDEO_HOSTS,
   PROJECT_INPUT_KEYS,
@@ -29,6 +30,7 @@ export {
   isPublishable,
   projectCategorySlug,
   projectPublishChecklist,
+  projectPublishErrorMap,
   projectPublishErrors,
   projectSchema,
   slugify,

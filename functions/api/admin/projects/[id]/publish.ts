@@ -51,8 +51,13 @@ export const onRequestPost: PagesFunction<Env> = (context) =>
     }
 
     if (blockers.length > 0) {
+      const errors: Record<string, string> = {}
+      for (const blocker of blockers) {
+        if (!errors[blocker.path]) errors[blocker.path] = blocker.message
+      }
       return error('unprocessable', 'This project is not ready to publish yet', {
         fields: blockers,
+        errors,
       })
     }
 

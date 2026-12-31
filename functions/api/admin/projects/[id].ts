@@ -64,7 +64,11 @@ export const onRequestPut: PagesFunction<Env> = (context) =>
 
     const validation = validateProjectPayload(body.value, context.env)
     if (!validation.ok) {
-      return error('unprocessable', 'Some fields need attention', { fields: validation.fields })
+      const errors: Record<string, string> = {}
+      for (const field of validation.fields) {
+        if (!errors[field.path]) errors[field.path] = field.message
+      }
+      return error('unprocessable', 'Some fields need attention', { fields: validation.fields, errors })
     }
     // The editor has no inputs for `introHtml`/`feature*` (they are replaced by
     // story panels), so a payload that omits them keeps what the row already

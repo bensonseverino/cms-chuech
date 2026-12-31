@@ -107,7 +107,7 @@ describe('block ordering and fallback', () => {
   })
 })
 
-describe('publish gate for blocks', () => {
+describe('publish gate for blocks (spec §3: alt text never blocks)', () => {
   const base: ProjectInput = {
     title: 'T',
     slug: 't',
@@ -117,42 +117,19 @@ describe('publish gate for blocks', () => {
     categories: ['branding'],
   }
 
-  it('requires alt text on block images', () => {
-    const errors = projectPublishErrors({
-      ...base,
-      blocks: [{ id: 'b1', type: 'image', data: { image: { mediaId: REF.mediaId } } }],
-    })
-    expect(errors.map((error) => error.path)).toContain('blocks[0].data.image.alt')
-  })
-
-  it('requires alt text on grid and before/after images', () => {
+  it('never requires alt text on block, grid or before/after images', () => {
     const errors = projectPublishErrors({
       ...base,
       blocks: [
-        { id: 'b1', type: 'grid', data: { images: [{ mediaId: REF.mediaId }] } },
+        { id: 'b1', type: 'image', data: { image: { mediaId: REF.mediaId } } },
+        { id: 'b2', type: 'grid', data: { images: [{ mediaId: REF.mediaId }] } },
         {
-          id: 'b2',
+          id: 'b3',
           type: 'beforeAfter',
           data: { before: { mediaId: REF.mediaId, alt: 'Before' }, after: { mediaId: REF.mediaId } },
         },
       ],
     })
-    expect(errors.map((error) => error.path)).toEqual([
-      'blocks[0].data.images[0].alt',
-      'blocks[1].data.after.alt',
-    ])
-  })
-
-  it('passes when every block image has alt text', () => {
-    const errors = projectPublishErrors({
-      ...base,
-      blocks: [{ id: 'b1', type: 'image', data: { image: REF } }],
-    })
-    expect(errors.filter((error) => error.path.startsWith('blocks'))).toEqual([])
-  })
-
-  it('does not demand block alt text when there are no blocks', () => {
-    const errors = projectPublishErrors({ ...base, blocks: [] })
-    expect(errors.filter((error) => error.path.startsWith('blocks'))).toEqual([])
+    expect(errors).toEqual([])
   })
 })

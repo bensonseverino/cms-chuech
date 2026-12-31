@@ -43,6 +43,7 @@ export type MediaView = {
   duration: number | null
   filename: string
   alt: string
+  altIsAuto?: boolean
   focus: { x: number; y: number } | null
   posterId: string | null
   tags: string[]
@@ -68,6 +69,8 @@ export type ProjectCategory = {
 export type ImageRef = {
   mediaId: string
   alt?: string
+  altIsAuto?: boolean
+  caption?: string
   focalX?: number
   focalY?: number
 }

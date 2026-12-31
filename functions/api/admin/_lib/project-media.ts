@@ -1,5 +1,6 @@
 import { error, mediaId, parseVariants, type Env, type User } from '@marino/api-kit'
 import { mediaView, type MediaRow } from './media'
+import { sniffMime } from '../media/index'
 
 /*
  * Responsive project-image upload (cms-projects-spec.md §6).
@@ -17,10 +18,11 @@ import { mediaView, type MediaRow } from './media'
  * becomes the row's primary key so `r2_key` and the variants always agree.
  */
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024
+const MAX_FILE_BYTES = 50 * 1024 * 1024
+/** 480 / 960 / 1600 + native width (≤2560px from the browser). */
 const MAX_VARIANTS = 4
 /** Never upscale: a 300 px original legitimately yields a 300 px only variant. */
-const MAX_VARIANT_WIDTH = 4096
+const MAX_VARIANT_WIDTH = 2560
 
 export type ProjectUploadResult =
   | { ok: true; row: MediaRow }
@@ -69,8 +71,13 @@ export async function uploadProjectImage(
     if (file.size > MAX_FILE_BYTES) {
       return {
         ok: false,
-        response: error('payload_too_large', 'Each variant must be 10 MB or smaller'),
+        response: error('payload_too_large', 'Each variant must be 50 MB or smaller'),
       }
+    }
+    // Verify the actual WebP signature rather than trusting the MIME header.
+    const magic = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+    if (sniffMime(magic, 'image/webp') !== 'image/webp') {
+      return { ok: false, response: error('bad_request', 'A variant is not a valid WebP image') }
     }
   }
 
@@ -116,12 +123,13 @@ export async function uploadProjectImage(
       .replace(/\.[^.]+$/, '')
       .replace(/[-_]+/g, ' ')
       .slice(0, 300)
+  const altIsAuto = form.get('altIsAuto') === 'true' ? 1 : 0
 
   try {
     await env.DB.prepare(
       `INSERT INTO media
-         (id, r2_key, kind, mime, size, width, height, filename, alt, tags, source, created_by, variants)
-       VALUES (?, ?, 'image', 'image/webp', ?, ?, ?, ?, ?, '[]', 'upload', ?, ?)`,
+         (id, r2_key, kind, mime, size, width, height, filename, alt, alt_is_auto, tags, source, created_by, variants)
+       VALUES (?, ?, 'image', 'image/webp', ?, ?, ?, ?, ?, ?, '[]', 'upload', ?, ?)`,
     )
       .bind(
         id,
@@ -131,6 +139,7 @@ export async function uploadProjectImage(
         height,
         filename,
         alt,
+        altIsAuto,
         user.id,
         JSON.stringify(stored),
       )
@@ -142,7 +151,7 @@ export async function uploadProjectImage(
   }
 
   const row = await env.DB.prepare(
-    `SELECT id, r2_key, kind, mime, size, width, height, duration, filename, alt,
+    `SELECT id, r2_key, kind, mime, size, width, height, duration, filename, alt, alt_is_auto,
             focus_x, focus_y, poster_media_id, tags, source, deleted_at, created_at, variants
        FROM media WHERE id = ?`,
   )

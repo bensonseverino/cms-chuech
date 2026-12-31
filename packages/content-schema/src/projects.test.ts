@@ -112,140 +112,67 @@ describe('draft schema', () => {
     ).toBe(true)
   })
 
-  it('saves an untyped slug, but will not publish one', () => {
+  it('saves an untyped slug — the server derives a unique one', () => {
     const project = { ...base(), slug: '' }
     expect(projectSchema.safeParse(project).success).toBe(true)
-    expect(blockers(project)).toEqual(['slug'])
-  })
-})
-
-describe('publish gate — services', () => {
-  it('publishes a project with a service and a valid primary', () => {
-    expect(blockers(base())).toEqual([])
-    expect(isPublishable(base())).toBe(true)
-  })
-
-  it('blocks with a clear error when nothing is tagged', () => {
-    const project = { ...base(), services: undefined, categories: [] }
-    expect(blockers(project)).toEqual(['services'])
-    expect(projectPublishErrors(project)[0]?.message).toBe(
-      'Pick at least one service so this project appears on a Services page',
-    )
-  })
-
-  it('requires a primary once the picker has been used', () => {
-    const project = { ...base(), services: { selected: ['branding'], subServices: {} } }
-    expect(blockers(project)).toEqual(['services'])
-    expect(projectPublishErrors(project)[0]?.message).toBe(
-      'Choose one of the selected services as the primary',
-    )
-  })
-
-  it('still accepts a legacy caller that sends categories only', () => {
-    const project = { ...base(), services: undefined, categories: ['web-design'] }
-    expect(failingKeys(project)).not.toContain('services')
-  })
-
-  it('still accepts a project whose only tag is outside the catalog', () => {
-    // The seeded `video` category has no service page; it drops out of the
-    // picker but must never stop the project publishing (hard rule 1).
-    const project = { ...base(), services: { selected: [], subServices: {} }, categories: ['video'] }
-    expect(failingKeys(project)).not.toContain('services')
-    expect(failingKeys(project)).not.toContain('serviceCatalog')
-  })
-
-  it('blocks a service the catalog does not carry', () => {
-    const project = {
-      ...base(),
-      services: { primary: 'video', selected: ['video'], subServices: {} },
-    }
-    expect(blockers(project)).toEqual(['services.selected'])
-    expect(projectPublishErrors(project)[0]?.message).toContain('Branding, Web Design, SEO, PPC')
-  })
-
-  it('blocks a sub-service that is not in the catalog under its service', () => {
-    const project = {
-      ...base(),
-      services: {
-        primary: 'branding',
-        selected: ['branding'],
-        subServices: { branding: ['Rebranding'] },
-      },
-    }
-    expect(blockers(project)).toEqual(['services.subServices'])
-  })
-
-  it('accepts every sub-service the catalog actually lists', () => {
-    const project = {
-      ...base(),
-      services: {
-        primary: 'web-design',
-        selected: ['branding', 'web-design'],
-        subServices: { branding: ['Strategy'], 'web-design': ['Landing Pages', 'UX & UI Design'] },
-      },
-    }
     expect(blockers(project)).toEqual([])
   })
 })
 
-describe('publish gate — gallery', () => {
-  it('lists every image with no alt text at its exact slot', () => {
-    const project = {
-      ...base(),
-      galleryBlocks: [
-        { id: 'b1', layout: 'full' as const, ratio: 'natural' as const, items: [{ mediaId: MEDIA_ID, alt: 'Done' }] },
-        {
-          id: 'b2',
-          layout: 'wide-left' as const,
-          ratio: '4:5' as const,
-          items: [
-            { mediaId: MEDIA_ID, alt: '' },
-            { mediaId: MEDIA_ID_2 },
-          ],
-        },
-      ],
+describe('publish gate (chuech-cms-upload-fix-spec §3)', () => {
+  it('publishes with only title, cover image and one service', () => {
+    const minimal = {
+      title: 'Everything Yarn',
+      heroImage: { mediaId: MEDIA_ID },
+      categories: ['branding'],
     }
-    expect(blockers(project)).toEqual([
-      'galleryBlocks[1].items[0].alt',
-      'galleryBlocks[1].items[1].alt',
-    ])
+    expect(blockers(minimal)).toEqual([])
+    expect(isPublishable(minimal)).toBe(true)
   })
 
-  it('points at a block whose image count does not match its layout', () => {
-    const project = {
-      ...base(),
-      galleryBlocks: [
-        { id: 'b1', layout: 'thirds' as const, ratio: '4:5' as const, items: [{ mediaId: MEDIA_ID, alt: 'One' }] },
-      ],
-    }
-    expect(blockers(project)).toEqual(['galleryBlocks[0]'])
-    expect(projectPublishErrors(project)[0]?.message).toBe('This layout holds 3 images')
+  it('requires a title with a plain instruction', () => {
+    const project = { ...base(), title: '' }
+    expect(blockers(project)).toEqual(['title'])
+    expect(projectPublishErrors(project)[0]?.message).toBe('Add a project title')
   })
 
-  it('falls back to the legacy flat gallery when there are no blocks', () => {
-    const project = {
-      ...base(),
-      galleryBlocks: [],
-      gallery: [
-        { mediaId: MEDIA_ID, alt: 'One' },
-        { mediaId: MEDIA_ID_2, alt: '' },
-      ],
-    }
-    expect(blockers(project)).toEqual(['gallery[1].alt'])
-    // No blocks → no layout item to fail, so it is not part of the list.
-    expect(failingKeys(project)).not.toContain('galleryLayout')
+  it('requires at least one service type', () => {
+    const project = { ...base(), services: undefined, categories: [] }
+    expect(blockers(project)).toEqual(['services'])
+    expect(projectPublishErrors(project)[0]?.message).toContain('Pick at least one service type')
   })
 
-  it('never reports the same gallery problem twice', () => {
+  it('accepts a legacy caller that sends categories only', () => {
+    const project = { ...base(), services: undefined, categories: ['web-design'] }
+    expect(failingKeys(project)).not.toContain('services')
+  })
+
+  it('requires a cover image (card or hero) with a plain instruction', () => {
+    const project = { ...base(), heroImage: undefined, cardImage: undefined }
+    expect(blockers(project)).toEqual(['coverImage'])
+    expect(projectPublishErrors(project)[0]?.message).toBe(
+      'Add a cover image (upload or pick one from the media library)',
+    )
+  })
+
+  it('accepts a card image as the cover', () => {
+    const project = { ...base(), heroImage: undefined, cardImage: { mediaId: MEDIA_ID_2 } }
+    expect(blockers(project)).toEqual([])
+  })
+
+  it('never blocks on alt text, hero lead, gallery layout or service catalog extras', () => {
     const project = {
       ...base(),
+      heroLead: '',
+      services: { primary: 'video', selected: ['video'], subServices: { branding: ['Rebranding'] } },
       galleryBlocks: [
-        { id: 'b1', layout: 'half' as const, ratio: '4:5' as const, items: [{ mediaId: MEDIA_ID }] },
+        { id: 'b1', layout: 'thirds' as const, ratio: '4:5' as const, items: [{ mediaId: MEDIA_ID }] },
+      ],
+      blocks: [
+        { id: 'b2', type: 'image' as const, data: { image: { mediaId: MEDIA_ID_2 } } },
       ],
     }
-    const paths = blockers(project)
-    expect(new Set(paths).size).toBe(paths.length)
-    expect(paths).toEqual(['galleryBlocks[0].items[0].alt', 'galleryBlocks[0]'])
+    expect(blockers(project)).toEqual([])
   })
 })
 
@@ -253,29 +180,14 @@ describe('checklist and 422 agree', () => {
   const cases: Array<[string, Partial<ProjectInput>]> = [
     ['complete', base()],
     ['no services', { ...base(), services: undefined, categories: [] }],
-    ['no primary', { ...base(), services: { selected: ['branding'], subServices: {} } }],
+    ['no cover', { ...base(), heroImage: undefined, cardImage: undefined }],
+    ['no title', { ...base(), title: '' }],
     [
-      'off-catalog sub-service',
-      {
-        ...base(),
-        services: { primary: 'branding', selected: ['branding'], subServices: { branding: ['Nope'] } },
-      },
-    ],
-    [
-      'missing alt',
+      'missing alt and odd gallery',
       {
         ...base(),
         galleryBlocks: [
-          { id: 'b1', layout: 'full' as const, ratio: 'natural' as const, items: [{ mediaId: MEDIA_ID }] },
-        ],
-      },
-    ],
-    [
-      'wrong block count',
-      {
-        ...base(),
-        galleryBlocks: [
-          { id: 'b1', layout: 'thirds' as const, ratio: '4:5' as const, items: [{ mediaId: MEDIA_ID, alt: 'One' }] },
+          { id: 'b1', layout: 'thirds' as const, ratio: '4:5' as const, items: [{ mediaId: MEDIA_ID }] },
         ],
       },
     ],

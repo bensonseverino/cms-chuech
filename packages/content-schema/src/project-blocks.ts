@@ -88,6 +88,8 @@ export function videoBlockUrlError(
 const blockImageRefSchema = z.object({
   mediaId: z.string().regex(/^med_[0-9A-Z]{26}$/, 'Not a media id'),
   alt: inlineText(300).optional(),
+  altIsAuto: z.boolean().optional(),
+  caption: inlineText(300).optional(),
   focalX: z.number().min(0).max(100).optional(),
   focalY: z.number().min(0).max(100).optional(),
 })

@@ -47,6 +47,7 @@ import type {
 } from '../api/types'
 import type { GalleryBlock, PageStyles, ProjectBlock, StorySection } from '@marino/content-schema'
 import { BlocksEditor } from '../components/project/BlocksEditor'
+import { refreshAutoAlts } from '../lib/auto-alt'
 import { PROJECT_LIMITS, slugify } from '@marino/content-schema'
 
 /*
@@ -267,6 +268,9 @@ export default function ProjectEditor() {
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [actionError, setActionError] = useState<Error | null>(null)
   const [fieldErrors, setFieldErrors] = useState<FieldErrorLike[]>([])
+  const [errorMap, setErrorMap] = useState<Record<string, string>>({})
+  const errorFor = (field: string): string | undefined =>
+    errorMap[field] ?? firstError(fieldErrors, field)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [previewActive, setPreviewActive] = useState(false)
   const [previewProject, setPreviewProject] = useState<Record<string, unknown> | null>(null)
@@ -308,13 +312,22 @@ export default function ProjectEditor() {
     setDirty(false)
   }
 
-  const update = useCallback(<K extends keyof Form>(key: K, value: Form[K]) => {
-    setForm((current) => ({ ...current, [key]: value }))
-    setDirty(true)
-    dirtyRef.current = true
-    setActionError(null)
-    setFieldErrors([])
-  }, [])
+  const update = useCallback(
+    <K extends keyof Form>(
+      key: K,
+      value: Form[K] | ((current: Form[K]) => Form[K]),
+    ) => {
+      setForm((current) => ({
+        ...current,
+        [key]: typeof value === 'function' ? (value as (c: Form[K]) => Form[K])(current[key]) : value,
+      }))
+      setDirty(true)
+      dirtyRef.current = true
+      setActionError(null)
+      setFieldErrors([])
+    },
+    [],
+  )
 
   const mergeMedia = useCallback((incoming: MediaMap | undefined) => {
     if (!incoming) return
@@ -328,6 +341,7 @@ export default function ProjectEditor() {
       setSaving(true)
       setActionError(null)
       setFieldErrors([])
+      setErrorMap({})
       try {
         const response = await api.put<{ item: ProjectView; media: MediaMap }>(
           `/api/admin/projects/${id}`,
@@ -346,6 +360,7 @@ export default function ProjectEditor() {
         setFieldErrors(
           (cause as { fields?: FieldErrorLike[] }).fields ?? [],
         )
+        setErrorMap((cause as { errors?: Record<string, string> }).errors ?? {})
         if (options.quiet) push({ title: errorMessage(cause), tone: 'error' })
         return false
       } finally {
@@ -361,16 +376,31 @@ export default function ProjectEditor() {
     saveRef.current = save
   }, [save])
 
-  // Autosave every 15 seconds while there is something to write (spec §4).
+  // Autosave every 5 seconds while there is something to write (spec §3).
   useEffect(() => {
     if (!isValidId) return
     const timer = window.setInterval(() => {
       if (dirtyRef.current && !busyRef.current) {
         void saveRef.current(formRef.current, { quiet: true })
       }
-    }, 15_000)
+    }, 5_000)
     return () => window.clearInterval(timer)
   }, [isValidId])
+
+  // Refresh auto alt text when the project's own content changes (spec §4.5).
+  // Skip the initial mount; hand-edited alt text is never overwritten.
+  const altSourceReady = useRef(false)
+  useEffect(() => {
+    if (!altSourceReady.current) {
+      altSourceReady.current = true
+      return
+    }
+    const next = refreshAutoAlts(formRef.current)
+    if (next !== formRef.current) {
+      setForm(next)
+      dirtyRef.current = true
+    }
+  }, [form.title, form.introHtml, form.heroBody, form.heroLead, form.services.selected, form.categories])
 
   // …and on blur, so a short session is never lost to a closed tab.
   const handleBlur = useCallback(
@@ -389,6 +419,7 @@ export default function ProjectEditor() {
     setPublishing(true)
     setActionError(null)
     setFieldErrors([])
+    setErrorMap({})
     try {
       if (dirtyRef.current) {
         const ok = await saveRef.current(formRef.current, { quiet: true })
@@ -402,6 +433,17 @@ export default function ProjectEditor() {
     } catch (cause) {
       setActionError(new Error(errorMessage(cause)))
       setFieldErrors((cause as { fields?: FieldErrorLike[] }).fields ?? [])
+      const errors = (cause as { errors?: Record<string, string> }).errors ?? {}
+      setErrorMap(errors)
+      // Scroll to the first problem on Publish (spec §3), without clearing the form.
+      const firstKey = Object.keys(errors)[0]
+      if (firstKey) {
+        window.setTimeout(() => {
+          document
+            .querySelector(`[data-error-field="${firstKey}"]`)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }, 50)
+      }
     } finally {
       setPublishing(false)
     }
@@ -539,7 +581,9 @@ export default function ProjectEditor() {
 
   // ---- data derived from the fetches (no hooks below this line) -------------
   const view = data?.item
-  const mediaMap = data?.media ?? media
+  // Local media includes freshly uploaded files; merge with the API's map so
+  // new uploads appear in the canvas immediately without a reload.
+  const mediaMap = { ...media, ...(data?.media ?? {}) }
   const allItems = listData?.items ?? []
   const publishedItems = allItems.filter((item) => item.status === 'published')
 
@@ -700,6 +744,31 @@ export default function ProjectEditor() {
         </div>
       )}
 
+      {(fieldErrors.length > 0 || Object.keys(errorMap).length > 0) && (
+        <div
+          data-error-field="summary"
+          className="rounded-panel border border-obsidian/10 bg-obsidian/5 p-4 text-obsidian"
+        >
+          <p className="text-[13px] font-semibold">Fix these before publishing</p>
+          <ul className="mt-2 flex flex-col gap-1">
+            {Object.entries(errorMap).map(([field, message]) => (
+              <li key={field}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    document
+                      .querySelector(`[data-error-field="${field}"]`)
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                  }
+                  className="text-left text-[13px] leading-5 text-obsidian/80 underline decoration-obsidian/25 underline-offset-4 hover:decoration-obsidian"
+                >
+                  {message}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {fieldErrors.length > 0 && <FieldErrors errors={fieldErrors} />}
 
       {previewActive && siteOrigin && (
@@ -724,7 +793,7 @@ export default function ProjectEditor() {
             onChange={(event) => update('title', event.target.value)}
             placeholder="Everything Yarn"
             maxLength={PROJECT_LIMITS.title}
-            error={titleError}
+            error={errorFor('title') ?? titleError}
             required
           />
           <TextInput
@@ -779,6 +848,7 @@ export default function ProjectEditor() {
       </Panel>
 
       {/* 2 — Services */}
+      <div data-error-field="services">
       <Panel>
         <PanelHeading
           title="Project type — services we provided"
@@ -807,6 +877,8 @@ export default function ProjectEditor() {
           </div>
         )}
       </Panel>
+
+      </div>
 
       {/* 3 — Hero */}
       <Panel>
@@ -900,11 +972,15 @@ export default function ProjectEditor() {
       </Panel>
 
       {/* 4 — Card thumbnail */}
+      <div data-error-field="coverImage">
       <Panel>
         <PanelHeading
           title="Card thumbnail"
           description="Used on the work listing and More Works. Falls back to the hero when empty."
         />
+        {errorFor('coverImage') ? (
+          <p className="mb-3 text-[13px] font-medium text-obsidian">{errorFor('coverImage')}</p>
+        ) : null}
         <ImageRefField
           label="Thumbnail"
           value={form.cardImage}
@@ -915,6 +991,8 @@ export default function ProjectEditor() {
           }
         />
       </Panel>
+
+      </div>
 
       {/* 5 — Story panels */}
       <Panel>
@@ -959,12 +1037,29 @@ export default function ProjectEditor() {
           blocks={form.blocks}
           pageStyles={form.pageStyles}
           media={mediaMap}
-          onChange={(blocks) => update('blocks', blocks)}
+          altSource={{
+            title: form.title,
+            introHtml: form.introHtml,
+            heroBody: form.heroBody,
+            heroLead: form.heroLead,
+            services: form.services.selected,
+            categories: form.categories,
+          }}
+          onChange={(updater) => update('blocks', updater)}
           onPageStylesChange={(pageStyles) => update('pageStyles', pageStyles)}
           onUploaded={(items) => {
             const incoming: MediaMap = {}
             for (const item of items) incoming[item.id] = item
             mergeMedia(incoming)
+          }}
+          onAfterUpload={() => {
+            // Spec §3: autosave after each upload, so freshly uploaded files
+            // survive a session expiry.
+            window.setTimeout(() => {
+              if (dirtyRef.current && !busyRef.current) {
+                void saveRef.current(formRef.current, { quiet: true })
+              }
+            }, 300)
           }}
           header={{
             title: form.title || 'Untitled project',

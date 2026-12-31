@@ -12,15 +12,28 @@ export class ApiError extends Error {
   readonly status: number
   readonly code: string
   readonly fields: FieldError[]
+  /** Spec §3 field messages: `{ errors: { field: 'plain message' } }`. */
+  readonly errors: Record<string, string>
 
-  constructor(status: number, code: string, message: string, fields: FieldError[] = []) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    fields: FieldError[] = [],
+    errors: Record<string, string> = {},
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.fields = fields
+    this.errors = errors
   }
 }
+
+/** 10 MB recommended; 50 MB hard limit (chuech-cms-upload-fix-spec §2). */
+export const RECOMMENDED_UPLOAD_BYTES = 10 * 1024 * 1024
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 type RequestOptions = Omit<RequestInit, 'body'> & {
   body?: unknown
@@ -55,21 +68,24 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     let code = 'server_error'
     let message = `Request failed (${response.status})`
     let fields: FieldError[] = []
+    let errors: Record<string, string> = {}
 
     try {
       const parsed = (await response.json()) as {
         error?: { code?: string; message?: string; fields?: FieldError[] }
+        errors?: Record<string, string>
       }
       if (parsed.error) {
         code = parsed.error.code ?? code
         message = parsed.error.message ?? message
         fields = parsed.error.fields ?? []
       }
+      errors = parsed.errors ?? {}
     } catch {
       // A non-JSON error (Pages 404, a proxy's HTML error page) keeps the generic message.
     }
 
-    throw new ApiError(response.status, code, message, fields)
+    throw new ApiError(response.status, code, message, fields, errors)
   }
 
   if (response.status === 204) return undefined as T
@@ -137,6 +153,7 @@ export async function uploadProjectImage(
   file: File,
   onProgress: (percent: number) => void,
   alt?: string,
+  altIsAuto = false,
 ): Promise<import('./types').MediaView> {
   const { prepareProjectImage } = await import('../lib/images')
   const prepared = await prepareProjectImage(file)
@@ -159,6 +176,7 @@ export async function uploadProjectImage(
   form.append('height', String(prepared.height))
   form.append('filename', file.name)
   if (alt) form.append('alt', alt)
+  if (altIsAuto) form.append('altIsAuto', 'true')
 
   const { items } = await postForm(form, onProgress)
   if (!items[0]) throw new ApiError(0, 'server_error', 'The upload returned no file')

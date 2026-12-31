@@ -28,6 +28,8 @@ export type ApiError = {
     message: string
     fields?: FieldError[]
   }
+  /** Spec §3 field messages: `{ errors: { field: 'plain message' } }`. */
+  errors?: Record<string, string>
 }
 
 const STATUS_BY_CODE: Record<ErrorCode, number> = {
@@ -62,10 +64,16 @@ export function dataResponse<T>(data: T, version: number, init: ResponseInit = {
 export function error(
   code: ErrorCode,
   message: string,
-  options: { fields?: FieldError[]; status?: number; headers?: HeadersInit } = {},
+  options: {
+    fields?: FieldError[]
+    errors?: Record<string, string>
+    status?: number
+    headers?: HeadersInit
+  } = {},
 ): Response {
   const body: ApiError = { error: { code, message } }
   if (options.fields && options.fields.length > 0) body.error.fields = options.fields
+  if (options.errors && Object.keys(options.errors).length > 0) body.errors = options.errors
 
   const headers = new Headers(options.headers)
   headers.set('Content-Type', 'application/json; charset=utf-8')

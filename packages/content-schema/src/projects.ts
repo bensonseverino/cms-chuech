@@ -5,10 +5,7 @@ import {
   GALLERY_LAYOUT_IDS,
   GALLERY_RATIO_IDS,
   LAYOUT_LIMITS,
-  galleryBlockCountProblems,
-  galleryLayout,
 } from './project-layout'
-import { isServiceSlug, isSubService } from './service-catalog'
 import { draftObject } from './shape'
 import type { FieldError } from './validate'
 
@@ -32,7 +29,8 @@ export const PROJECT_LIMITS = {
   introHtml: 1200,
   featureHeading: 80,
   featureText: 800,
-  gallery: 24,
+  /** Generous draft caps: autosave never rejects an in-progress project (§3). */
+  gallery: 480,
   testimonialQuote: 800,
   categories: 6,
   related: 12,
@@ -65,6 +63,9 @@ export const PROJECT_LIMITS = {
 export const imageRefSchema = z.object({
   mediaId: z.string().regex(/^med_[0-9A-Z]{26}$/, 'Not a media id'),
   alt: inlineText(PROJECT_LIMITS.alt).optional(),
+  /** True when `alt` was generated from the project content and is still auto. */
+  altIsAuto: z.boolean().optional(),
+  caption: inlineText(PROJECT_LIMITS.alt).optional(),
   focalX: z.number().min(0).max(100).optional(),
   focalY: z.number().min(0).max(100).optional(),
 })
@@ -203,12 +204,12 @@ export const projectSchema = draftObject({
   featureText: inlineText(PROJECT_LIMITS.featureText),
   featureImage: imageRefSchema.optional(),
 
-  /** Story panels (§2.1): 1–4, heading + sanitised HTML body. */
-  sections: z.array(storySectionSchema).max(PROJECT_LIMITS.sections),
+  /** Story panels (§2.1); drafts allow any number so autosave never fails. */
+  sections: z.array(storySectionSchema).max(60),
 
   gallery: z.array(imageRefSchema).max(PROJECT_LIMITS.gallery),
   /** Gallery blocks (§2.1); `gallery` above stays as their flattened mirror. */
-  galleryBlocks: z.array(galleryBlockSchema).max(PROJECT_LIMITS.galleryBlocks),
+  galleryBlocks: z.array(galleryBlockSchema).max(60),
 
   /**
    * Ordered content blocks (chuech-project-editor-spec). Empty/absent renders
@@ -335,226 +336,51 @@ export type PublishChecklistItem = {
 }
 
 /**
- * The gallery the page actually renders: the blocks when the project has
- * them, otherwise the legacy flat list (§2.3). Every gallery check reads this
- * one choice, so the checklist and the field errors can never disagree about
- * which images they are talking about.
- */
-function hasGalleryBlocks(project: Partial<ProjectInput>): boolean {
-  return (project.galleryBlocks?.length ?? 0) > 0
-}
-
-/** One error per image with no alt text, at the exact slot it lives in (§4.6). */
-function galleryAltProblems(project: Partial<ProjectInput>): FieldError[] {
-  const errors: FieldError[] = []
-
-  if (hasGalleryBlocks(project)) {
-    for (const [index, block] of (project.galleryBlocks ?? []).entries()) {
-      for (const [itemIndex, item] of (block?.items ?? []).entries()) {
-        if (!filled(item?.alt)) {
-          errors.push({
-            path: `galleryBlocks[${index}].items[${itemIndex}].alt`,
-            message: 'Alt text is required',
-          })
-        }
-      }
-    }
-    return errors
-  }
-
-  for (const [index, item] of (project.gallery ?? []).entries()) {
-    if (!filled(item?.alt)) {
-      errors.push({ path: `gallery[${index}].alt`, message: 'Alt text is required' })
-    }
-  }
-  return errors
-}
-
-/** One error per block whose item count does not match its layout (§4.6). */
-function galleryLayoutProblems(project: Partial<ProjectInput>): FieldError[] {
-  const blocks = project.galleryBlocks ?? []
-  return galleryBlockCountProblems(blocks).map((index) => {
-    const layout = galleryLayout(blocks[index]?.layout ?? 'full')
-    const noun = layout.items === 1 ? 'image' : 'images'
-    return {
-      path: `galleryBlocks[${index}]`,
-      message: `This layout holds ${layout.items} ${noun}`,
-    }
-  })
-}
-
-/**
- * The itemised checklist the editor's Publish button is disabled by. The
- * server runs the same function, so the tooltip and the 422 can never disagree.
+ * The publish gate (chuech-cms-upload-fix-spec.md §3): only three requirements
+ * — title, cover image (card or hero), and at least one service type. Alt text
+ * is always auto-filled and editable, never a publish blocker. Everything else
+ * has a safe default, so an owner can publish immediately after uploading.
  */
 export function projectPublishChecklist(project: Partial<ProjectInput>): PublishChecklistItem[] {
-  const services = project.services
-  const selected = services?.selected ?? []
-  // A project tagged only with a category the catalog does not carry (the
-  // seeded `video` row) has no services the picker can show; it still publishes
-  // against its `categories`, exactly as it did before this format.
-  const usesPicker = selected.length > 0
-  const tagged = usesPicker ? selected : (project.categories ?? [])
+  const selected = project.services?.selected ?? []
+  // A project tagged only with a category the catalog does not carry still
+  // publishes against its `categories`, exactly as it did before this format.
+  const tagged = selected.length > 0 ? selected : (project.categories ?? [])
 
-  const items: PublishChecklistItem[] = [
-    { key: 'title', label: 'Title', ok: filled(project.title) },
-    {
-      key: 'slug',
-      label: 'Slug (lowercase, hyphens)',
-      ok: typeof project.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(project.slug),
-    },
+  return [
+    { key: 'title', label: 'Title', ok: filled(project.title), message: 'Add a project title' },
     {
       key: 'services',
       label: 'At least one service',
-      // The picker's selection wins when there is one; a valid primary is
-      // required alongside it (§4.2). Legacy callers send `categories` only.
-      ok: usesPicker
-        ? services?.primary !== undefined && selected.includes(services.primary)
-        : tagged.length > 0,
-      message: usesPicker
-        ? 'Choose one of the selected services as the primary'
-        : 'Pick at least one service so this project appears on a Services page',
+      ok: tagged.length > 0,
+      message: 'Pick at least one service type so this project appears on its Services page',
     },
     {
-      key: 'heroImage',
-      label: 'Hero image',
-      ok: Boolean(project.heroImage?.mediaId),
+      key: 'coverImage',
+      label: 'Cover image',
+      ok: Boolean(project.cardImage?.mediaId || project.heroImage?.mediaId),
+      message: 'Add a cover image (upload or pick one from the media library)',
     },
-    {
-      key: 'heroImageAlt',
-      label: 'Hero image alt text',
-      ok: filled(project.heroImage?.alt),
-    },
-    { key: 'heroLead', label: 'Hero lead sentence', ok: filled(project.heroLead) },
   ]
-
-  if (services) {
-    items.push({
-      key: 'serviceCatalog',
-      label: 'Services come from the catalog',
-      ok: selected.every(isServiceSlug),
-      message: 'Services must be one of: Branding, Web Design, SEO, PPC',
-    })
-    items.push({
-      key: 'subServices',
-      label: 'Sub-services belong to a selected service',
-      ok: Object.entries(services.subServices ?? {}).every(
-        ([slug, names]) =>
-          isServiceSlug(slug) &&
-          selected.includes(slug) &&
-          names.every((name) => isSubService(slug, name)),
-      ),
-      message: 'Every sub-service must be in the catalog under a selected service',
-    })
-  }
-
-  if (project.heroType === 'video') {
-    items.push({
-      key: 'heroVideoUrl',
-      label: 'Hero video URL (https)',
-      ok: typeof project.heroVideoUrl === 'string' && /^https:\/\//i.test(project.heroVideoUrl),
-    })
-  }
-
-  items.push({
-    key: 'featureImageAlt',
-    label: 'Feature image alt text',
-    ok: !project.featureImage?.mediaId || filled(project.featureImage.alt),
-  })
-
-  // Blocking, and reported per offending slot by `projectPublishErrors` below
-  // — "fix the gallery" is not an instruction an editor can act on (§4.6).
-  items.push({
-    key: 'galleryAlt',
-    label: 'Alt text on every gallery image',
-    ok: galleryAltProblems(project).length === 0,
-  })
-
-  if (hasGalleryBlocks(project)) {
-    items.push({
-      key: 'galleryLayout',
-      label: 'Every gallery block matches its layout',
-      ok: galleryLayoutProblems(project).length === 0,
-    })
-  }
-
-  // Block-based page (chuech-project-editor-spec): when blocks exist, every
-  // image in them needs alt text. A project without blocks is unaffected.
-  if ((project.blocks?.length ?? 0) > 0) {
-    items.push({
-      key: 'blockAlt',
-      label: 'Alt text on every block image',
-      ok: blockAltProblems(project).length === 0,
-      message: 'Add alt text to every block image before publishing',
-    })
-  }
-
-  return items
-}
-
-/** One error per image in a block with no alt text, at its exact slot. */
-function blockAltProblems(project: Partial<ProjectInput>): FieldError[] {
-  const errors: FieldError[] = []
-  for (const [index, block] of (project.blocks ?? []).entries()) {
-    if (!block) continue
-    const refs: { value: { alt?: string } | undefined; path: string }[] = []
-    if (block.type === 'image') {
-      refs.push({ value: block.data?.image, path: `blocks[${index}].data.image.alt` })
-    }
-    if (block.type === 'grid') {
-      for (const [imageIndex, image] of (block.data?.images ?? []).entries()) {
-        refs.push({
-          value: image,
-          path: `blocks[${index}].data.images[${imageIndex}].alt`,
-        })
-      }
-    }
-    if (block.type === 'beforeAfter') {
-      refs.push(
-        { value: block.data?.before, path: `blocks[${index}].data.before.alt` },
-        { value: block.data?.after, path: `blocks[${index}].data.after.alt` },
-      )
-    }
-    for (const ref of refs) {
-      if (!filled(ref.value?.alt)) {
-        errors.push({ path: ref.path, message: 'Alt text is required' })
-      }
-    }
-  }
-  return errors
 }
 
 /** Field errors for the publish request; empty means publishable. */
 export function projectPublishErrors(project: Partial<ProjectInput>): FieldError[] {
-  const paths: Record<string, string> = {
-    title: 'title',
-    slug: 'slug',
-    services: 'services',
-    serviceCatalog: 'services.selected',
-    subServices: 'services.subServices',
-    heroImage: 'heroImage',
-    heroImageAlt: 'heroImage.alt',
-    heroLead: 'heroLead',
-    heroVideoUrl: 'heroVideoUrl',
-    featureImageAlt: 'featureImage.alt',
-  }
-
-  const errors = projectPublishChecklist(project)
+  return projectPublishChecklist(project)
     .filter((item) => !item.ok && !item.warning)
-    // The two gallery items are expanded into one precise error per offender
-    // below; a single generic "the gallery is wrong" would point at nothing.
-    .filter((item) => item.key !== 'galleryAlt' && item.key !== 'galleryLayout' && item.key !== 'blockAlt')
     .map((item) => ({
-      path: paths[item.key] ?? item.key,
+      path: item.key,
       message: item.message ?? 'Required to publish',
     }))
+}
 
-  return [
-    ...errors,
-    ...galleryAltProblems(project),
-    ...galleryLayoutProblems(project),
-    ...blockAltProblems(project),
-  ]
+/** Spec §3 response shape: `{ errors: { field: 'plain message' } }`. */
+export function projectPublishErrorMap(project: Partial<ProjectInput>): Record<string, string> {
+  const map: Record<string, string> = {}
+  for (const error of projectPublishErrors(project)) {
+    if (!map[error.path]) map[error.path] = error.message
+  }
+  return map
 }
 
 export function isPublishable(project: Partial<ProjectInput>): boolean {

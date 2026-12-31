@@ -21,6 +21,7 @@ export type MediaRow = {
   duration: number | null
   filename: string
   alt: string
+  alt_is_auto?: number
   focus_x: number | null
   focus_y: number | null
   poster_media_id: string | null
@@ -43,6 +44,7 @@ export type MediaView = {
   duration: number | null
   filename: string
   alt: string
+  altIsAuto: boolean
   focus: { x: number; y: number } | null
   posterId: string | null
   tags: string[]
@@ -53,7 +55,7 @@ export type MediaView = {
 }
 
 const MEDIA_COLUMNS =
-  'id, r2_key, kind, mime, size, width, height, duration, filename, alt, focus_x, focus_y, poster_media_id, tags, source, deleted_at, created_at, variants'
+  'id, r2_key, kind, mime, size, width, height, duration, filename, alt, alt_is_auto, focus_x, focus_y, poster_media_id, tags, source, deleted_at, created_at, variants'
 
 export function mediaView(env: Env, row: MediaRow): MediaView {
   return {
@@ -68,6 +70,7 @@ export function mediaView(env: Env, row: MediaRow): MediaView {
     duration: row.duration,
     filename: row.filename,
     alt: row.alt,
+    altIsAuto: row.alt_is_auto === 1,
     focus:
       row.focus_x !== null && row.focus_y !== null ? { x: row.focus_x, y: row.focus_y } : null,
     posterId: row.poster_media_id,
